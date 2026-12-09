@@ -1,0 +1,2 @@
+-- v3 changes (groups, media, reactions, storage) were applied directly to the TextGen Supabase project.
+-- This file is only a pointer; use the Supabase dashboard > Database > Migrations to view the exact SQL.

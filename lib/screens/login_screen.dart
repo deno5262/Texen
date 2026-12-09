@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../l10n.dart';
+import '../widgets/hud.dart';
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
   @override
@@ -13,6 +16,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _pass = TextEditingController();
   bool _signUp = false;
   bool _busy = false;
+  bool _showPass = false;
 
   Future<void> _submit() async {
     setState(() => _busy = true);
@@ -36,40 +40,70 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     return Scaffold(
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(28),
-            child: Column(
-              children: [
-                Icon(Icons.chat_bubble_rounded, size: 72, color: cs.primary),
-                const SizedBox(height: 8),
-                Text('TextGen', style: Theme.of(context).textTheme.headlineLarge?.copyWith(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 28),
-                if (_signUp) ...[
-                  TextField(controller: _name, decoration: const InputDecoration(labelText: 'Your name', border: OutlineInputBorder())),
-                  const SizedBox(height: 12),
-                ],
-                TextField(controller: _email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder())),
-                const SizedBox(height: 12),
-                TextField(controller: _pass, obscureText: true, decoration: const InputDecoration(labelText: 'Password', border: OutlineInputBorder())),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: FilledButton(
-                    onPressed: _busy ? null : _submit,
-                    child: _busy ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(_signUp ? 'Create account' : 'Log in'),
-                  ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+          child: Column(
+            children: [
+              const Align(alignment: Alignment.centerRight, child: LangToggle()),
+              const SizedBox(height: 56),
+              const Icon(Icons.chat_bubble_outline_rounded,
+                  size: 76, color: HC.cyan, shadows: [Shadow(color: HC.cyan, blurRadius: 22)]),
+              const SizedBox(height: 14),
+              const Text('TEXTGEN',
+                  style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: 6, color: HC.text)),
+              const SizedBox(height: 32),
+              HudPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Container(width: 8, height: 8, color: HC.cyan),
+                      const SizedBox(width: 10),
+                      Text(_signUp ? t(context, 'signup') : t(context, 'login'),
+                          style: const TextStyle(color: HC.cyan, fontWeight: FontWeight.bold, fontSize: 16)),
+                    ]),
+                    const SizedBox(height: 8),
+                    Container(height: 1.5, color: HC.cyan.withOpacity(0.5)),
+                    const SizedBox(height: 18),
+                    if (_signUp) ...[
+                      HudField(
+                          controller: _name,
+                          hint: t(context, 'yourName'),
+                          capitalization: TextCapitalization.words),
+                      const SizedBox(height: 12),
+                    ],
+                    HudField(
+                        controller: _email,
+                        hint: t(context, 'email'),
+                        keyboardType: TextInputType.emailAddress),
+                    const SizedBox(height: 12),
+                    HudField(
+                      controller: _pass,
+                      hint: t(context, 'password'),
+                      obscure: !_showPass,
+                      suffix: IconButton(
+                        icon: Icon(_showPass ? Icons.visibility_off : Icons.visibility, color: HC.text),
+                        onPressed: () => setState(() => _showPass = !_showPass),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    HudButton(
+                      label: _signUp ? t(context, 'createAccount') : t(context, 'login'),
+                      busy: _busy,
+                      onPressed: _submit,
+                    ),
+                  ],
                 ),
-                TextButton(
-                  onPressed: () => setState(() => _signUp = !_signUp),
-                  child: Text(_signUp ? 'Already have an account? Log in' : 'New to TextGen? Sign up'),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 14),
+              TextButton(
+                onPressed: () => setState(() => _signUp = !_signUp),
+                child: Text(_signUp ? t(context, 'haveAccount') : t(context, 'noAccount'),
+                    style: const TextStyle(color: HC.cyan, fontSize: 16)),
+              ),
+            ],
           ),
         ),
       ),

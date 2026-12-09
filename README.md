@@ -1,31 +1,17 @@
 # TextGen
 
-A Messenger-style chat app built with Flutter, Supabase (auth, database, realtime, storage) and Firebase (push notifications only).
+Messenger-style chat app: Flutter + Supabase (auth, database, realtime, storage) + Firebase (push only).
 
-## Step 1 features (this version)
-- Email sign up / log in
-- Search people and start 1-to-1 chats
-- Realtime messages, Sent / Seen receipts
-- Online (active) indicator
-- "Typing..." in the open chat
-- **TextGen exclusive:** other contacts see "Typing with another..." when you are chatting with someone.
-  If you turn on *Settings > Show who I'm typing with*, they see "Typing with <name>..." instead.
+## Features (v0.3)
+- Email login, Bangla/English switch, dark HUD design
+- Typing sound + vibration on every character typed
+- 1-to-1 and group chats, unread badges, "Active now" row
+- Text, photos, voice messages, reactions, replies, edit, unsend, seen receipts
+- "Typing with another..." / "Typing with <name>..." (privacy switch in Settings)
+- Push notifications (needs FCM_SERVICE_ACCOUNT secret in Supabase)
+- Profile photo and name editing
 
-## Setup
-1. The database is already set up in the TextGen Supabase project (schema.sql is kept for reference or a fresh project).
-2. In **Authentication > Providers > Email**, turn off "Confirm email" while testing.
-3. `lib/config.dart` is already filled with the TextGen project URL and anon key.
-4. Install Flutter, then in this folder run:
-   ```
-   flutter create . --project-name texgen --org com.texgen
-   flutter pub get
-   flutter run
-   ```
-   (`flutter create .` generates the android/ and ios/ folders without touching `lib/`.)
-
-## Next steps (not built yet)
-- (done in v0.2) Firebase push notifications: needs the FCM_SERVICE_ACCOUNT secret in Supabase Edge Functions
-- Photos, voice messages, file sharing (Supabase Storage)
-- Group chats, reactions, replies, delete/unsend
-- Voice/video calls (WebRTC), stories
-- AI features
+## Build
+Upload the zip to the GitHub repo root. The workflow in .github/workflows/deploy.yml unpacks it,
+builds the APK and publishes it under Releases.
+Database: supabase/schema.sql is the original v1 schema; later changes were applied directly (see supabase/migration_v3.sql).

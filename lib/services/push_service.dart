@@ -34,6 +34,20 @@ class PushService {
     } catch (_) {}
   }
 
+  /// Opens the chat when the user taps a notification.
+  static Future<void> listenOpen(void Function(String conversationId) onOpen) async {
+    if (!_ready) return;
+    try {
+      FirebaseMessaging.onMessageOpenedApp.listen((m) {
+        final id = m.data['conversation_id'] as String?;
+        if (id != null) onOpen(id);
+      });
+      final initial = await FirebaseMessaging.instance.getInitialMessage();
+      final id = initial?.data['conversation_id'] as String?;
+      if (id != null) Future.delayed(const Duration(milliseconds: 800), () => onOpen(id));
+    } catch (_) {}
+  }
+
   static Future<void> _save(String token) async {
     _token = token;
     await Supabase.instance.client.rpc('register_device_token', params: {'t': token});

@@ -64,6 +64,10 @@ Deno.serve(async (req) => {
     if (!tokens?.length) return new Response("no tokens", { headers: cors });
 
     const { data: sender } = await admin.from("profiles").select("display_name").eq("id", msg.sender_id).single();
+    const { data: conv } = await admin.from("conversations").select("is_group,title").eq("id", msg.conversation_id).single();
+    const senderName = sender?.display_name ?? "TextGen";
+    const title = conv?.is_group ? (conv.title ?? "Group") : senderName;
+    const body = conv?.is_group ? `${senderName}: ${msg.body}` : msg.body;
 
     const saRaw = Deno.env.get("FCM_SERVICE_ACCOUNT");
     if (!saRaw) return new Response("FCM_SERVICE_ACCOUNT secret missing", { status: 500, headers: cors });
@@ -77,7 +81,7 @@ Deno.serve(async (req) => {
         body: JSON.stringify({
           message: {
             token,
-            notification: { title: sender?.display_name ?? "TextGen", body: msg.body.slice(0, 200) },
+            notification: { title, body: body.slice(0, 200) },
             data: { conversation_id: msg.conversation_id },
             android: { priority: "HIGH" },
           },
