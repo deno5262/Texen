@@ -48,13 +48,24 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Create Android folder if missing
+      - name: Prepare Android project
         run: |
           if [ ! -d android ]; then
             flutter create . --platforms=android --project-name texgen --org com.texgen
           fi
-          if ! grep -q "android.permission.INTERNET" android/app/src/main/AndroidManifest.xml; then
-            sed -i 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|&\n    <uses-permission android:name="android.permission.INTERNET"/>|' android/app/src/main/AndroidManifest.xml
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          for P in INTERNET RECORD_AUDIO VIBRATE; do
+            if ! grep -q "android.permission.$P" "$MANIFEST"; then
+              sed -i "s|<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">|&\n    <uses-permission android:name=\"android.permission.$P\"/>|" "$MANIFEST"
+            fi
+          done
+          sed -i 's/android:label="[^"]*"/android:label="TextGen"/' "$MANIFEST"
+          # voice recording and Firebase need Android 7.0+ (API 24)
+          sed -i -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 24/' android/app/build.gradle* || true
+          # same signing key on every build, so new APKs install over the old one
+          if [ -f keystore/debug.keystore ]; then
+            mkdir -p ~/.android
+            cp keystore/debug.keystore ~/.android/debug.keystore
           fi
 
       - name: Build APK
@@ -79,6 +90,5 @@ jobs:
           git config user.name "textgen-bot"
           git config user.email "textgen-bot@users.noreply.github.com"
           git add -A
-          git commit -m "Add generated Android project" || true
+          git commit -m "Update generated Android project" || true
           git push || true
-          
