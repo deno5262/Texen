@@ -62,6 +62,14 @@ jobs:
           sed -i 's/android:label="[^"]*"/android:label="TextGen"/' "$MANIFEST"
           # voice recording and Firebase need Android 7.0+ (API 24)
           sed -i -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 24/' android/app/build.gradle* || true
+          # skip Android lint during release builds (it crashes on some plugin combinations)
+          if [ -f android/app/build.gradle.kts ]; then
+            grep -q "checkReleaseBuilds" android/app/build.gradle.kts || \
+              sed -i '0,/^android {/s//android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }/' android/app/build.gradle.kts
+          elif [ -f android/app/build.gradle ]; then
+            grep -q "checkReleaseBuilds" android/app/build.gradle || \
+              sed -i '0,/^android {/s//android {\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }/' android/app/build.gradle
+          fi
           # same signing key on every build, so new APKs install over the old one
           if [ -f keystore/debug.keystore ]; then
             mkdir -p ~/.android
