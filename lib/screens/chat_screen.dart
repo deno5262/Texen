@@ -120,11 +120,13 @@ class _ChatScreenState extends State<ChatScreen> {
     if (text.isEmpty) return;
     _input.clear();
     _onChanged('');
-    await _db.from('messages').insert({
+    final row = await _db.from('messages').insert({
       'conversation_id': widget.conversationId,
       'sender_id': _me,
       'body': text,
-    });
+    }).select('id').single();
+    // Ask the server to push-notify the other person (never blocks or breaks sending)
+    _db.functions.invoke('send-push', body: {'message_id': row['id']}).catchError((_) => FunctionResponse(status: 0));
   }
 
   /// Subtitle under the contact's name in the app bar.

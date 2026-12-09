@@ -24,7 +24,7 @@ A Messenger-style chat app built with Flutter, Supabase (auth, database, realtim
    (`flutter create .` generates the android/ and ios/ folders without touching `lib/`.)
 
 ## Next steps (not built yet)
-- Firebase push notifications (FCM) + Supabase Edge Function to send on new message
+- (done in v0.2) Firebase push notifications: needs the FCM_SERVICE_ACCOUNT secret in Supabase Edge Functions
 - Photos, voice messages, file sharing (Supabase Storage)
 - Group chats, reactions, replies, delete/unsend
 - Voice/video calls (WebRTC), stories

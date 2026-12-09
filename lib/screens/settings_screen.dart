@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../services/push_service.dart';
+
 final _db = Supabase.instance.client;
 
 class SettingsScreen extends StatefulWidget {
@@ -57,6 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 leading: const Icon(Icons.logout),
                 title: const Text('Log out'),
                 onTap: () async {
+                  await PushService.unregister();
                   await _db.auth.signOut();
                   if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
                 },
