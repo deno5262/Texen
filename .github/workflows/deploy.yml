@@ -1,0 +1,84 @@
+name: TextGen auto update and build
+
+# Upload a zip (any name ending in .zip) to the repo root.
+# This workflow unpacks it into the repo, builds the Android APK,
+# and publishes it in the Releases tab with a new version.
+on:
+  push:
+    branches: [main]
+    paths: ["*.zip"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack uploaded zip into the repo
+        run: |
+          ZIP=$(ls *.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$ZIP" ]; then
+            rm -rf /tmp/unz && mkdir /tmp/unz
+            unzip -q -o "$ZIP" -d /tmp/unz
+            SRC=/tmp/unz
+            # if the zip holds a single top folder, use its contents
+            if [ "$(ls -A /tmp/unz | wc -l)" = "1" ] && [ -d "/tmp/unz/$(ls /tmp/unz)" ]; then
+              SRC="/tmp/unz/$(ls /tmp/unz)"
+            fi
+            rsync -a --exclude='.github' "$SRC"/ ./
+            git rm -f --quiet "$ZIP"
+            git config user.name "textgen-bot"
+            git config user.email "textgen-bot@users.noreply.github.com"
+            git add -A
+            git commit -m "Update from $ZIP" || true
+            git push
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Android folder if missing
+        run: |
+          if [ ! -d android ]; then
+            flutter create . --platforms=android --project-name texgen --org com.texgen
+          fi
+          if ! grep -q "android.permission.INTERNET" android/app/src/main/AndroidManifest.xml; then
+            sed -i 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|&\n    <uses-permission android:name="android.permission.INTERNET"/>|' android/app/src/main/AndroidManifest.xml
+          fi
+
+      - name: Build APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Read version
+        id: ver
+        run: echo "v=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}-build${{ github.run_number }}
+          name: TextGen ${{ steps.ver.outputs.v }} (build ${{ github.run_number }})
+          files: build/app/outputs/flutter-apk/app-release.apk
+          body: "Install the attached app-release.apk on your Android phone."
+
+      - name: Commit generated Android folder
+        run: |
+          git config user.name "textgen-bot"
+          git config user.email "textgen-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "Add generated Android project" || true
+          git push || true
+          
