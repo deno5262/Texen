@@ -1,0 +1,24 @@
+name: texgen
+description: TextGen - a Messenger-style chat app (Flutter + Supabase + Firebase push)
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  supabase_flutter: ^2.5.0
+  intl: ^0.19.0
+  # Step 2 (push notifications): uncomment after Firebase setup, see README
+  # firebase_core: ^3.1.0
+  # firebase_messaging: ^15.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
