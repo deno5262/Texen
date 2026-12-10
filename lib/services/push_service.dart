@@ -16,15 +16,27 @@ final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin()
 const String _channelId = 'textgen_messages';
 void Function(String conversationId)? _tapHandler;
 
+String _icon = 'ic_stat';
+
 Future<void> _initLocal() async {
-  const init = InitializationSettings(android: AndroidInitializationSettings('ic_stat'));
-  await _local.initialize(
-    init,
-    onDidReceiveNotificationResponse: (r) {
-      final p = r.payload;
-      if (p != null && p.isNotEmpty) _tapHandler?.call(p);
-    },
-  );
+  void onTap(NotificationResponse r) {
+    final p = r.payload;
+    if (p != null && p.isNotEmpty) _tapHandler?.call(p);
+  }
+
+  try {
+    await _local.initialize(
+      const InitializationSettings(android: AndroidInitializationSettings('ic_stat')),
+      onDidReceiveNotificationResponse: onTap,
+    );
+  } catch (_) {
+    // the small icon was not found in this build: fall back to the app launcher icon
+    _icon = '@mipmap/ic_launcher';
+    await _local.initialize(
+      const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
+      onDidReceiveNotificationResponse: onTap,
+    );
+  }
   await _local
       .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
       ?.createNotificationChannel(const AndroidNotificationChannel(
@@ -70,7 +82,7 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
         importance: Importance.max,
         priority: Priority.max,
         ticker: title,
-        icon: 'ic_stat',
+        icon: _icon,
         visibility: NotificationVisibility.public,
         category: AndroidNotificationCategory.message,
         largeIcon: large,

@@ -89,15 +89,27 @@ class ChatListRepo {
     return list;
   }
 
-  static DateTime _lastDelivered = DateTime.fromMillisecondsSinceEpoch(0);
+  static bool _marking = false;
+  static bool _markAgain = false;
 
   /// Tells the server this phone has received everything addressed to me ("delivered").
+  /// Calls that arrive while one is running are merged into one extra run, so none is lost.
   static Future<void> markDelivered() async {
-    if (DateTime.now().difference(_lastDelivered).inSeconds < 2) return;
-    _lastDelivered = DateTime.now();
+    if (_marking) {
+      _markAgain = true;
+      return;
+    }
+    _marking = true;
     try {
-      await _db.rpc('mark_delivered');
-    } catch (_) {}
+      do {
+        _markAgain = false;
+        try {
+          await _db.rpc('mark_delivered');
+        } catch (_) {}
+      } while (_markAgain);
+    } finally {
+      _marking = false;
+    }
   }
 
   static Future<void> setPref(String convId, Map<String, dynamic> fields) async {

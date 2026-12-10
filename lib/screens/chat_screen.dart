@@ -35,6 +35,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, List<Map<String, dynamic>>> _reactions = {};
 
   RealtimeChannel? _msgCh;
+  Timer? _poll;
   RealtimeChannel? _typingCh;
   RealtimeChannel? _reactCh;
   Timer? _stopTyping;
@@ -118,6 +119,7 @@ class _ChatScreenState extends State<ChatScreen> {
     await _loadReactions();
     await _loadExtras();
     _markRead();
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
     _extraCh = _db
         .channel('extras:${_info.id}')
         .onPostgresChanges(
@@ -151,6 +153,8 @@ class _ChatScreenState extends State<ChatScreen> {
             if (fresh && m['sender_id'] != _me) {
               Fx.receive();
               _markRead();
+            } else if (!fresh) {
+              _sync();
             }
           },
         )
@@ -213,6 +217,56 @@ class _ChatScreenState extends State<ChatScreen> {
           ..addAll([for (final r in rows) Map<String, dynamic>.from(r)]);
         _hasMore = rows.length >= 60;
       });
+    } catch (_) {}
+  }
+
+  String _sig(Map<String, dynamic> m) =>
+      '${m['body']}|${m['delivered_at']}|${m['seen_at']}|${m['deleted_at']}|${m['edited_at']}';
+
+  /// Safety net next to realtime: every few seconds re-reads the newest messages and read receipts,
+  /// so delivered / seen / deleted / new messages show up even if a realtime event is missed.
+  Future<void> _sync() async {
+    if (!mounted) return;
+    try {
+      final rows = await _db
+          .from('messages')
+          .select()
+          .eq('conversation_id', _info.id)
+          .order('created_at', ascending: false)
+          .limit(40);
+      if (!mounted) return;
+      var changed = false;
+      var gotOthers = false;
+      for (final r in rows.reversed) {
+        final m = Map<String, dynamic>.from(r);
+        final i = _messages.indexWhere((x) => x['id'] == m['id']);
+        if (i >= 0) {
+          if (_sig(_messages[i]) != _sig(m)) {
+            _messages[i] = m;
+            changed = true;
+          }
+        } else if (_messages.isEmpty ||
+            DateTime.parse(m['created_at'] as String).isAfter(DateTime.parse(_messages.first['created_at'] as String))) {
+          _messages.insert(0, m);
+          changed = true;
+          if (m['sender_id'] != _me) gotOthers = true;
+        }
+      }
+      if (gotOthers) {
+        Fx.receive();
+        _markRead();
+      }
+      final r = await _db
+          .from('conversation_members')
+          .select('user_id, last_read_at')
+          .eq('conversation_id', _info.id)
+          .neq('user_id', _me);
+      final reads = {for (final x in r) x['user_id'] as String: DateTime.parse(x['last_read_at'] as String).toLocal()};
+      if (reads.toString() != _reads.toString()) {
+        _reads = reads;
+        changed = true;
+      }
+      if (changed && mounted) setState(() {});
     } catch (_) {}
   }
 
@@ -977,6 +1031,7 @@ class _ChatScreenState extends State<ChatScreen> {
     for (final tm in _typers.values) {
       tm.cancel();
     }
+    _poll?.cancel();
     if (_msgCh != null) _db.removeChannel(_msgCh!);
     if (_typingCh != null) _db.removeChannel(_typingCh!);
     if (_reactCh != null) _db.removeChannel(_reactCh!);

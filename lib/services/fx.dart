@@ -10,8 +10,7 @@ class Fx {
   static bool typeSound = true; // click for every typed character
   static bool typeHaptic = true; // vibration for every typed character
 
-  static final Map<String, List<AudioPlayer>> _pools = {};
-  static final Map<String, int> _next = {};
+  static final Map<String, AudioPool> _pools = {};
 
   static const _files = ['key.wav', 'back.wav', 'send.wav', 'recv.wav'];
 
@@ -30,18 +29,13 @@ class Fx {
       );
     } catch (_) {}
     for (final f in _files) {
-      final list = <AudioPlayer>[];
-      final n = (f == 'key.wav' || f == 'back.wav') ? 8 : 1;
-      for (var i = 0; i < n; i++) {
-        try {
-          final pl = AudioPlayer();
-          await pl.setPlayerMode(PlayerMode.lowLatency);
-          await pl.setReleaseMode(ReleaseMode.stop);
-          await pl.setSource(AssetSource('sounds/$f'));
-          list.add(pl);
-        } catch (_) {}
-      }
-      _pools[f] = list;
+      try {
+        // an AudioPool keeps several ready-to-fire players, so very fast key presses never get lost
+        _pools[f] = await AudioPool.createFromAsset(
+          path: 'sounds/$f',
+          maxPlayers: (f == 'key.wav' || f == 'back.wav') ? 10 : 3,
+        );
+      } catch (_) {}
     }
   }
 
@@ -65,22 +59,11 @@ class Fx {
     (await SharedPreferences.getInstance()).setBool('fx_type_haptic', v);
   }
 
-  static final Map<AudioPlayer, int> _lastUse = {};
-
   static void _play(String file, double volume) {
     final pool = _pools[file];
-    if (pool == null || pool.isEmpty) return;
-    final i = (_next[file] ?? 0);
-    _next[file] = i + 1;
-    final p = pool[i % pool.length];
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final last = _lastUse[p] ?? 0;
-    _lastUse[p] = now;
+    if (pool == null) return;
     try {
-      p.setVolume(volume);
-      // a player is reused only after 7 other key presses, so it has normally finished; rewind it only if it was used a while ago
-      if (now - last > 250) p.stop();
-      p.resume();
+      pool.start(volume: volume).catchError((_) => () async {});
     } catch (_) {}
   }
 
