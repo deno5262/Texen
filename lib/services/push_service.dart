@@ -67,7 +67,7 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
   final senderName = (d['sender'] as String?) ?? title;
   final text = (d['text'] as String?) ?? body;
   final isGroup = d['is_group'] == '1' || d['is_group'] == 'true';
-  AndroidIcon? icon;
+  ByteArrayAndroidIcon? icon;
   final avatar = d['avatar'] as String?;
   if (avatar != null && avatar.isNotEmpty) {
     final bytes = await _download(avatar);
