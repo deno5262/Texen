@@ -146,6 +146,7 @@ class HudField extends StatefulWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final Widget? suffix;
+  final Widget? prefix;
   final bool autofocus;
 
   const HudField({
@@ -161,6 +162,7 @@ class HudField extends StatefulWidget {
     this.onChanged,
     this.onSubmitted,
     this.suffix,
+    this.prefix,
     this.autofocus = false,
   });
 
@@ -224,6 +226,7 @@ class _HudFieldState extends State<HudField> {
         enabledBorder: border(HC.border),
         focusedBorder: border(HC.cyan),
         suffixIcon: widget.suffix,
+        prefixIcon: widget.prefix,
       ),
     );
   }

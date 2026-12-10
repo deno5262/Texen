@@ -1,23 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
 import '../models.dart';
+import '../services/chat_list_repo.dart';
+import '../services/fx.dart';
 import '../services/presence_service.dart';
 import '../widgets/hud.dart';
 import 'chat_screen.dart';
 import 'new_group_screen.dart';
 import 'settings_screen.dart';
+import 'story_screens.dart';
 
 final _db = Supabase.instance.client;
-
-class ChatPreview {
-  final ConvInfo info;
-  final Map<String, dynamic>? last;
-  final int unread;
-  ChatPreview(this.info, this.last, this.unread);
-}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -26,8 +23,15 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  int _tab = 0;
   List<ChatPreview> _chats = [];
+  List<StoryGroup> _stories = [];
+  Map<String, Map<String, dynamic>> _blocks = {};
+  Map<String, dynamic>? _meProfile;
+  List<Map<String, dynamic>> _people = [];
   bool _loading = true;
+  String _query = '';
+  final _searchCtl = TextEditingController();
   RealtimeChannel? _ch;
   String get _me => _db.auth.currentUser!.id;
 
@@ -35,6 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _load();
+    _loadExtras();
     PresenceService.instance.addListener(_onPresence);
     _ch = _db
         .channel('home-feed')
@@ -45,6 +50,8 @@ class _HomeScreenState extends State<HomeScreen> {
             schema: 'public',
             table: 'conversation_members',
             callback: (_) => _load())
+        .onPostgresChanges(
+            event: PostgresChangeEvent.all, schema: 'public', table: 'stories', callback: (_) => _loadExtras())
         .subscribe();
   }
 
@@ -56,59 +63,34 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     PresenceService.instance.removeListener(_onPresence);
     if (_ch != null) _db.removeChannel(_ch!);
+    _searchCtl.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     try {
-      final mine = await _db.from('conversation_members').select('conversation_id, last_read_at').eq('user_id', _me);
-      final ids = <String>[for (final m in mine) m['conversation_id'] as String];
-      final readAt = <String, DateTime>{
-        for (final m in mine) m['conversation_id'] as String: DateTime.parse(m['last_read_at'] as String),
-      };
-      if (ids.isEmpty) {
-        if (mounted) setState(() { _chats = []; _loading = false; });
-        return;
-      }
-      final convs = await _db.from('conversations').select().inFilter('id', ids);
-      final mem = await _db.from('conversation_members').select('conversation_id, profiles(*)').inFilter('conversation_id', ids);
-      final msgs = await _db
-          .from('messages')
-          .select()
-          .inFilter('conversation_id', ids)
-          .order('created_at', ascending: false)
-          .limit(400);
-
-      final membersBy = <String, List<Map<String, dynamic>>>{};
-      for (final r in mem) {
-        membersBy.putIfAbsent(r['conversation_id'] as String, () => []).add(Map<String, dynamic>.from(r['profiles'] as Map));
-      }
-      final lastBy = <String, Map<String, dynamic>>{};
-      final unreadBy = <String, int>{};
-      for (final m in msgs) {
-        final cid = m['conversation_id'] as String;
-        lastBy.putIfAbsent(cid, () => Map<String, dynamic>.from(m));
-        if (m['sender_id'] != _me && DateTime.parse(m['created_at'] as String).isAfter(readAt[cid]!)) {
-          unreadBy[cid] = (unreadBy[cid] ?? 0) + 1;
-        }
-      }
-      final list = <ChatPreview>[
-        for (final c in convs)
-          ChatPreview(
-            ConvInfo(
-              id: c['id'] as String,
-              isGroup: c['is_group'] == true,
-              groupTitle: c['title'] as String?,
-              members: membersBy[c['id']] ?? [],
-            ),
-            lastBy[c['id']],
-            unreadBy[c['id']] ?? 0,
-          ),
-      ]..sort((a, b) => ((b.last?['created_at'] ?? '') as String).compareTo((a.last?['created_at'] ?? '') as String));
+      final list = await ChatListRepo.load();
       if (mounted) setState(() { _chats = list; _loading = false; });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<void> _loadExtras() async {
+    try {
+      final st = await StoryRepo.load();
+      final bl = await ChatListRepo.myBlocks();
+      final me = await _db.from('profiles').select().eq('id', _me).single();
+      final people = await _db.from('profiles').select().neq('id', _me).order('display_name').limit(300);
+      if (mounted) {
+        setState(() {
+          _stories = st;
+          _blocks = bl;
+          _meProfile = Map<String, dynamic>.from(me);
+          _people = [for (final p in people) Map<String, dynamic>.from(p)];
+        });
+      }
+    } catch (_) {}
   }
 
   String _subtitle(ChatPreview c) {
@@ -145,213 +127,624 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _open(ConvInfo info) async {
+    ChatListRepo.setPref(info.id, {'marked_unread': false}).catchError((_) {});
     await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(info: info)));
     _load();
   }
 
-  void _newMenu() {
-    showModalBottomSheet(
+  Future<void> _openUser(Map<String, dynamic> u) async {
+    try {
+      final conv = await _db.rpc('get_or_create_dm', params: {'other': u['id']});
+      final info = await ChatRepo.load(conv as String);
+      if (mounted) await _open(info);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
+    }
+  }
+
+  Future<void> _newGroup({String? preselected}) async {
+    final id = await Navigator.push<String>(
+        context, MaterialPageRoute(builder: (_) => NewGroupScreen(preselected: preselected)));
+    if (id != null) _open(await ChatRepo.load(id));
+  }
+
+  // ---------- stories ----------
+  Future<void> _addStory() async {
+    final src = await showModalBottomSheet<ImageSourceChoice>(
       context: context,
       backgroundColor: HC.panel,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            leading: const Icon(Icons.person_add_alt_1, color: HC.cyan),
-            title: Text(t(context, 'newChat')),
-            onTap: () async {
-              Navigator.pop(ctx);
-              await showSearch(context: context, delegate: _UserSearch(onOpen: _open));
-              _load();
-            },
+            leading: const Icon(Icons.photo_camera_outlined, color: HC.cyan),
+            title: Text(t(context, 'camera')),
+            onTap: () => Navigator.pop(ctx, ImageSourceChoice.camera),
           ),
           ListTile(
-            leading: const Icon(Icons.group_add, color: HC.cyan),
-            title: Text(t(context, 'newGroup')),
-            onTap: () async {
-              Navigator.pop(ctx);
-              final id = await Navigator.push<String>(
-                  context, MaterialPageRoute(builder: (_) => const NewGroupScreen()));
-              if (id != null) _open(await ChatRepo.load(id));
-            },
+            leading: const Icon(Icons.photo_library_outlined, color: HC.cyan),
+            title: Text(t(context, 'photo')),
+            onTap: () => Navigator.pop(ctx, ImageSourceChoice.gallery),
           ),
         ]),
       ),
     );
+    if (src == null) return;
+    final ok = await StoryRepo.add(src.source);
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyPosted'))));
+      _loadExtras();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
+    }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final active = [
-      for (final c in _chats)
-        if (!c.info.isGroup && PresenceService.instance.isOnline(c.info.other(_me)?['id'] as String? ?? '')) c
-    ];
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        title: Text(t(context, 'chats').toUpperCase(),
-            style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 3, color: HC.cyan)),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
+  Future<void> _viewStory(int index) async {
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => StoryViewer(groups: _stories, start: index)));
+    _loadExtras();
+  }
+
+  // ---------- long-press options ----------
+  Future<void> _options(ChatPreview c) async {
+    Fx.tap();
+    final other = c.info.other(_me);
+    final otherId = other?['id'] as String?;
+    final blk = otherId == null ? null : _blocks[otherId];
+    final blocked = blk?['blocked'] == true;
+    final restricted = blk?['restricted'] == true;
+    final name = c.info.title(_me);
+
+    Widget item(IconData icon, String label, VoidCallback onTap, {Color? color}) => ListTile(
+          leading: Icon(icon, color: color ?? HC.cyan),
+          title: Text(label, style: TextStyle(color: color)),
+          onTap: () {
+            Navigator.pop(context);
+            onTap();
+          },
+        );
+
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(children: [
+                c.info.isGroup
+                    ? const CircleAvatar(radius: 22, backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
+                    : Avatar(url: c.info.avatar(_me), name: name, radius: 22),
+                const SizedBox(width: 12),
+                Expanded(child: Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+              ]),
+            ),
+            const Divider(color: HC.border),
+            item(c.pinned ? Icons.push_pin : Icons.push_pin_outlined, t(context, c.pinned ? 'unpin' : 'pin'), () async {
+              await ChatListRepo.setPref(c.info.id, {'pinned': !c.pinned});
+              _load();
+            }),
+            item(c.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+                t(context, c.archived ? 'unarchive' : 'archive'), () async {
+              await ChatListRepo.setPref(c.info.id, {'archived': !c.archived});
+              _load();
+            }),
+            item(c.muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
+                t(context, c.muted ? 'unmute' : 'mute'), () async {
+              if (c.muted) {
+                await ChatListRepo.setPref(c.info.id, {'muted_until': null});
+                _load();
+              } else {
+                _muteSheet(c);
+              }
+            }),
+            if (!c.info.isGroup && otherId != null)
+              item(Icons.group_add_outlined, t(context, 'createGroupWith').replaceAll('{n}', name),
+                  () => _newGroup(preselected: otherId)),
+            item(Icons.mark_chat_unread_outlined, t(context, 'markUnread'), () async {
+              await ChatListRepo.setPref(c.info.id, {'marked_unread': true});
+              _load();
+            }),
+            if (!c.info.isGroup && otherId != null) ...[
+              item(Icons.visibility_off_outlined, t(context, restricted ? 'unrestrict' : 'restrict'), () async {
+                await ChatListRepo.setPref(c.info.id, {});
+                await ChatListRepo.setBlock(otherId, restricted: !restricted);
+                _loadExtras();
+              }),
+              item(Icons.block, t(context, blocked ? 'unblock' : 'block'), () async {
+                await ChatListRepo.setBlock(otherId, blocked: !blocked);
+                _loadExtras();
+              }, color: HC.red),
+            ],
+            item(Icons.delete_outline, t(context, 'delete'), () => _confirmDelete(c), color: HC.red),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _muteSheet(ChatPreview c) async {
+    final choice = await showModalBottomSheet<Duration?>(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(t(context, 'muteFor'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           ),
+          ListTile(title: Text(t(context, 'mute1h')), onTap: () => Navigator.pop(ctx, const Duration(hours: 1))),
+          ListTile(title: Text(t(context, 'mute8h')), onTap: () => Navigator.pop(ctx, const Duration(hours: 8))),
+          ListTile(title: Text(t(context, 'mute24h')), onTap: () => Navigator.pop(ctx, const Duration(hours: 24))),
+          ListTile(title: Text(t(context, 'muteForever')), onTap: () => Navigator.pop(ctx, const Duration(days: 36500))),
+        ]),
+      ),
+    );
+    if (choice == null) return;
+    await ChatListRepo.setPref(
+        c.info.id, {'muted_until': DateTime.now().toUtc().add(choice).toIso8601String()});
+    _load();
+  }
+
+  Future<void> _confirmDelete(ChatPreview c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: HC.panel,
+        title: Text(t(context, 'deleteChat')),
+        content: Text(t(context, 'deleteChatDesc')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t(context, 'cancel'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(t(context, 'delete'), style: const TextStyle(color: HC.red))),
         ],
       ),
-      floatingActionButton: FloatingActionButton(
-        backgroundColor: HC.cyan,
-        foregroundColor: HC.onCyan,
-        onPressed: _newMenu,
-        child: const Icon(Icons.edit_outlined),
+    );
+    if (ok != true) return;
+    try {
+      await ChatListRepo.deleteForMe(c.info.id);
+    } catch (_) {}
+    _load();
+  }
+
+  // ---------- build ----------
+  @override
+  Widget build(BuildContext context) {
+    final pages = [_chatsTab(), _peopleTab(), _menuTab()];
+    return Scaffold(
+      body: SafeArea(bottom: false, child: IndexedStack(index: _tab, children: pages)),
+      floatingActionButton: _tab == 0
+          ? FloatingActionButton(
+              backgroundColor: HC.cyan,
+              foregroundColor: HC.onCyan,
+              onPressed: () => _newGroup(),
+              child: const Icon(Icons.group_add_outlined),
+            )
+          : null,
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: HC.panel,
+        indicatorColor: HC.cyan.withOpacity(0.25),
+        selectedIndex: _tab,
+        onDestinationSelected: (i) {
+          Fx.tap();
+          setState(() => _tab = i);
+        },
+        destinations: [
+          NavigationDestination(
+              icon: Badge(
+                  isLabelVisible: _chats.any((c) => c.unread > 0 && !c.archived),
+                  child: const Icon(Icons.chat_bubble_outline)),
+              selectedIcon: const Icon(Icons.chat_bubble, color: HC.cyan),
+              label: t(context, 'chats')),
+          NavigationDestination(
+              icon: const Icon(Icons.people_outline),
+              selectedIcon: const Icon(Icons.people, color: HC.cyan),
+              label: t(context, 'people')),
+          NavigationDestination(
+              icon: const Icon(Icons.menu), selectedIcon: const Icon(Icons.menu, color: HC.cyan), label: t(context, 'menu')),
+        ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: ListView(
-                children: [
-                  if (active.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-                      child: Text(t(context, 'activeNow'), style: const TextStyle(color: HC.dim)),
-                    ),
-                    SizedBox(
-                      height: 84,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        children: [
-                          for (final c in active)
-                            GestureDetector(
-                              onTap: () => _open(c.info),
-                              child: Container(
-                                width: 72,
-                                padding: const EdgeInsets.symmetric(horizontal: 4),
-                                child: Column(children: [
-                                  Avatar(
-                                      url: c.info.avatar(_me),
-                                      name: c.info.title(_me),
-                                      radius: 26,
-                                      online: true),
-                                  const SizedBox(height: 4),
-                                  Text(c.info.title(_me),
-                                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                                ]),
-                              ),
-                            ),
-                        ],
+    );
+  }
+
+  Widget _header(String title, {List<Widget> actions = const []}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 8, 4),
+      child: Row(children: [
+        GestureDetector(
+          onTap: () => setState(() => _tab = 2),
+          child: Avatar(
+              url: _meProfile?['avatar_url'] as String?,
+              name: (_meProfile?['display_name'] as String?) ?? '?',
+              radius: 18),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+        ),
+        ...actions,
+      ]),
+    );
+  }
+
+  Widget _chatsTab() {
+    final q = _query.trim().toLowerCase();
+    final visible = [
+      for (final c in _chats)
+        if (!c.archived && (q.isEmpty || c.info.title(_me).toLowerCase().contains(q))) c
+    ];
+    final archivedCount = _chats.where((c) => c.archived).length;
+    final peopleMatches = q.length < 2
+        ? <Map<String, dynamic>>[]
+        : [
+            for (final p in _people)
+              if ((p['display_name'] as String).toLowerCase().contains(q) &&
+                  !_chats.any((c) => !c.info.isGroup && c.info.other(_me)?['id'] == p['id']))
+                p
+          ];
+    return Column(children: [
+      _header(t(context, 'chats'), actions: [
+        IconButton(
+          icon: const Icon(Icons.edit_square),
+          onPressed: () => setState(() => _tab = 1),
+        ),
+      ]),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+        child: HudField(
+          controller: _searchCtl,
+          hint: t(context, 'search'),
+          pill: true,
+          prefix: const Icon(Icons.search, color: HC.dim),
+          onChanged: (v) => setState(() => _query = v),
+        ),
+      ),
+      Expanded(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: () async {
+                  await _load();
+                  await _loadExtras();
+                },
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  children: [
+                    if (q.isEmpty) _storiesRow(),
+                    if (archivedCount > 0 && q.isEmpty)
+                      ListTile(
+                        leading: const CircleAvatar(
+                            radius: 26, backgroundColor: HC.panel2, child: Icon(Icons.archive_outlined, color: HC.dim)),
+                        title: Text('${t(context, 'archived')} ($archivedCount)'),
+                        onTap: () async {
+                          await Navigator.push(
+                              context, MaterialPageRoute(builder: (_) => ArchivedScreen(onOpen: _open)));
+                          _load();
+                        },
                       ),
-                    ),
-                    const Divider(color: HC.border, height: 1),
+                    if (visible.isEmpty && peopleMatches.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(48),
+                        child: Center(
+                            child: Text(t(context, q.isEmpty ? 'noChats' : 'noResults'),
+                                style: const TextStyle(color: HC.dim))),
+                      ),
+                    for (final c in visible) _tile(c),
+                    if (peopleMatches.isNotEmpty) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                        child: Text(t(context, 'people'), style: const TextStyle(color: HC.dim)),
+                      ),
+                      for (final p in peopleMatches)
+                        ListTile(
+                          leading: Avatar(url: p['avatar_url'] as String?, name: p['display_name'] as String, radius: 26),
+                          title: Text(p['display_name'] as String),
+                          onTap: () => _openUser(p),
+                        ),
+                    ],
+                    const SizedBox(height: 80),
                   ],
-                  if (_chats.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(48),
-                      child: Center(child: Text(t(context, 'noChats'), style: const TextStyle(color: HC.dim))),
-                    ),
-                  for (final c in _chats) _tile(c),
-                  const SizedBox(height: 80),
-                ],
+                ),
               ),
+      ),
+    ]);
+  }
+
+  Widget _storiesRow() {
+    final active = <Map<String, dynamic>>[
+      for (final c in _chats)
+        if (!c.info.isGroup &&
+            c.info.other(_me) != null &&
+            PresenceService.instance.isOnline(c.info.other(_me)!['id'] as String))
+          c.info.other(_me)!
+    ];
+    final myIndex = _stories.indexWhere((g) => g.userId == _me);
+    return SizedBox(
+      height: 104,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        children: [
+          // Add story
+          _storyItem(
+            label: t(context, 'addStory'),
+            onTap: myIndex >= 0 ? () => _viewStory(myIndex) : _addStory,
+            onLongPress: _addStory,
+            child: Container(
+              width: 58,
+              height: 58,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: HC.panel,
+                border: Border.all(color: myIndex >= 0 ? HC.cyan : HC.border, width: myIndex >= 0 ? 2.5 : 1.2),
+              ),
+              child: const Icon(Icons.add, color: HC.cyan, size: 30),
             ),
+          ),
+          for (var i = 0; i < _stories.length; i++)
+            if (_stories[i].userId != _me)
+              _storyItem(
+                label: _stories[i].user['display_name'] as String,
+                onTap: () => _viewStory(i),
+                child: Container(
+                  padding: const EdgeInsets.all(2.5),
+                  decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
+                  child: Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.bg),
+                    child: Avatar(
+                        url: _stories[i].user['avatar_url'] as String?,
+                        name: _stories[i].user['display_name'] as String,
+                        radius: 24),
+                  ),
+                ),
+              ),
+          for (final u in active)
+            if (!_stories.any((g) => g.userId == u['id']))
+              _storyItem(
+                label: u['display_name'] as String,
+                onTap: () => _openUser(u),
+                child: Avatar(url: u['avatar_url'] as String?, name: u['display_name'] as String, radius: 29, online: true),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _storyItem({required String label, required VoidCallback onTap, VoidCallback? onLongPress, required Widget child}) {
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Container(
+        width: 74,
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        child: Column(children: [
+          SizedBox(height: 60, child: Center(child: child)),
+          const SizedBox(height: 6),
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+        ]),
+      ),
     );
   }
 
   Widget _tile(ChatPreview c) {
     final typing = _typingLabel(c);
     final title = c.info.title(_me);
-    final unread = c.unread > 0;
+    final unread = c.unread > 0 || c.markedUnread;
     final otherId = c.info.other(_me)?['id'] as String? ?? '';
+    final lastMine = c.last != null && c.last!['sender_id'] == _me;
+    final seen = lastMine && !c.info.isGroup && c.otherReadAt != null && c.last != null &&
+        !c.otherReadAt!.isBefore(DateTime.parse(c.last!['created_at'] as String));
     return ListTile(
       leading: c.info.isGroup
-          ? CircleAvatar(radius: 26, backgroundColor: HC.border, child: const Icon(Icons.groups, color: HC.cyan))
+          ? const CircleAvatar(radius: 26, backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
           : Avatar(
               url: c.info.avatar(_me),
               name: title,
               radius: 26,
               online: PresenceService.instance.isOnline(otherId)),
-      title: Text(title, style: TextStyle(fontWeight: unread ? FontWeight.w800 : FontWeight.w600)),
+      title: Row(children: [
+        Flexible(
+          child: Text(title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontWeight: unread ? FontWeight.w800 : FontWeight.w600)),
+        ),
+        if (c.pinned) const Padding(padding: EdgeInsets.only(left: 6), child: Icon(Icons.push_pin, size: 13, color: HC.dim)),
+        if (c.muted)
+          const Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.notifications_off, size: 13, color: HC.dim)),
+      ]),
       subtitle: typing != null
           ? Text(typing, style: const TextStyle(color: HC.cyan, fontStyle: FontStyle.italic))
-          : Text(_subtitle(c),
+          : Text(
+              '${_subtitle(c)}${c.last == null ? '' : ' · ${DateFormat.jm().format(c.lastTime!)}'}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: unread ? HC.text : HC.dim, fontWeight: unread ? FontWeight.w600 : FontWeight.normal)),
-      trailing: c.last == null
-          ? null
-          : Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(DateFormat.jm().format(DateTime.parse(c.last!['created_at'] as String).toLocal()),
-                  style: const TextStyle(color: HC.dim, fontSize: 12)),
-              if (unread)
-                Container(
-                  margin: const EdgeInsets.only(top: 4),
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(color: HC.cyan, borderRadius: BorderRadius.circular(10)),
-                  child: Text(c.unread > 99 ? '99+' : '${c.unread}',
-                      style: const TextStyle(color: HC.onCyan, fontSize: 12, fontWeight: FontWeight.bold)),
-                ),
-            ]),
+      trailing: unread
+          ? Container(
+              width: 12,
+              height: 12,
+              decoration: const BoxDecoration(color: HC.cyan, shape: BoxShape.circle),
+            )
+          : (seen
+              ? Avatar(
+                  url: c.info.avatar(_me),
+                  name: title,
+                  radius: 8)
+              : null),
       onTap: () => _open(c.info),
+      onLongPress: () => _options(c),
     );
+  }
+
+  Widget _peopleTab() {
+    final sorted = [..._people]..sort((a, b) {
+        final ao = PresenceService.instance.isOnline(a['id'] as String) ? 0 : 1;
+        final bo = PresenceService.instance.isOnline(b['id'] as String) ? 0 : 1;
+        if (ao != bo) return ao - bo;
+        return (a['display_name'] as String).compareTo(b['display_name'] as String);
+      });
+    return Column(children: [
+      _header(t(context, 'people')),
+      Expanded(
+        child: sorted.isEmpty
+            ? Center(child: Text(t(context, 'noOne'), style: const TextStyle(color: HC.dim)))
+            : ListView(children: [
+                for (final p in sorted)
+                  ListTile(
+                    leading: Avatar(
+                        url: p['avatar_url'] as String?,
+                        name: p['display_name'] as String,
+                        radius: 26,
+                        online: PresenceService.instance.isOnline(p['id'] as String)),
+                    title: Text(p['display_name'] as String),
+                    subtitle: Text(
+                        PresenceService.instance.isOnline(p['id'] as String) ? t(context, 'online') : t(context, 'offline'),
+                        style: TextStyle(
+                            color: PresenceService.instance.isOnline(p['id'] as String) ? HC.green : HC.dim,
+                            fontSize: 12)),
+                    onTap: () => _openUser(p),
+                  ),
+              ]),
+      ),
+    ]);
+  }
+
+  Widget _menuTab() {
+    final blockedUsers = [
+      for (final e in _blocks.entries)
+        if (e.value['blocked'] == true) e.key
+    ];
+    return Column(children: [
+      _header(t(context, 'menu')),
+      Expanded(
+        child: ListView(children: [
+          ListTile(
+            leading: Avatar(
+                url: _meProfile?['avatar_url'] as String?,
+                name: (_meProfile?['display_name'] as String?) ?? '?',
+                radius: 26),
+            title: Text((_meProfile?['display_name'] as String?) ?? '',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            subtitle: Text(_db.auth.currentUser?.email ?? '', style: const TextStyle(color: HC.dim)),
+          ),
+          const Divider(color: HC.border),
+          ListTile(
+            leading: const Icon(Icons.settings_outlined, color: HC.cyan),
+            title: Text(t(context, 'settings')),
+            onTap: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              _loadExtras();
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.archive_outlined, color: HC.cyan),
+            title: Text(t(context, 'archived')),
+            onTap: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => ArchivedScreen(onOpen: _open)));
+              _load();
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.group_add_outlined, color: HC.cyan),
+            title: Text(t(context, 'newGroup')),
+            onTap: () => _newGroup(),
+          ),
+          if (blockedUsers.isNotEmpty) ...[
+            const Divider(color: HC.border),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Text(t(context, 'youBlocked'), style: const TextStyle(color: HC.dim)),
+            ),
+            for (final id in blockedUsers)
+              Builder(builder: (_) {
+                final p = _people.where((x) => x['id'] == id).firstOrNull;
+                if (p == null) return const SizedBox.shrink();
+                return ListTile(
+                  leading: Avatar(url: p['avatar_url'] as String?, name: p['display_name'] as String),
+                  title: Text(p['display_name'] as String),
+                  trailing: TextButton(
+                    onPressed: () async {
+                      await ChatListRepo.setBlock(id, blocked: false);
+                      _loadExtras();
+                    },
+                    child: Text(t(context, 'unblock')),
+                  ),
+                );
+              }),
+          ],
+        ]),
+      ),
+    ]);
   }
 }
 
-class _UserSearch extends SearchDelegate<void> {
+enum ImageSourceChoice { camera, gallery }
+
+extension on ImageSourceChoice {
+  ImageSource get source => this == ImageSourceChoice.camera ? ImageSource.camera : ImageSource.gallery;
+}
+
+class ArchivedScreen extends StatefulWidget {
   final Future<void> Function(ConvInfo) onOpen;
-  _UserSearch({required this.onOpen});
+  const ArchivedScreen({super.key, required this.onOpen});
+  @override
+  State<ArchivedScreen> createState() => _ArchivedScreenState();
+}
+
+class _ArchivedScreenState extends State<ArchivedScreen> {
+  List<ChatPreview> _list = [];
+  bool _loading = true;
+  String get _me => _db.auth.currentUser!.id;
 
   @override
-  ThemeData appBarTheme(BuildContext context) {
-    final base = Theme.of(context);
-    return base.copyWith(
-      scaffoldBackgroundColor: HC.bg,
-      inputDecorationTheme: const InputDecorationTheme(border: InputBorder.none),
-    );
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final all = await ChatListRepo.load();
+      if (mounted) setState(() { _list = all.where((c) => c.archived).toList(); _loading = false; });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   @override
-  String get searchFieldLabel => 'Search';
-
-  @override
-  List<Widget>? buildActions(BuildContext context) =>
-      [IconButton(icon: const Icon(Icons.clear), onPressed: () => query = '')];
-
-  @override
-  Widget? buildLeading(BuildContext context) =>
-      IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => close(context, null));
-
-  @override
-  Widget buildSuggestions(BuildContext context) => buildResults(context);
-
-  @override
-  Widget buildResults(BuildContext context) {
-    if (query.trim().length < 2) {
-      return Center(child: Text(t(context, 'typeTwo'), style: const TextStyle(color: HC.dim)));
-    }
-    final me = _db.auth.currentUser!.id;
-    return FutureBuilder(
-      future: _db.from('profiles').select().ilike('display_name', '%${query.trim()}%').neq('id', me).limit(30),
-      builder: (context, snap) {
-        if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-        final users = snap.data as List;
-        if (users.isEmpty) return Center(child: Text(t(context, 'noOne'), style: const TextStyle(color: HC.dim)));
-        return ListView(
-          children: [
-            for (final u in users)
-              ListTile(
-                leading: Avatar(url: u['avatar_url'] as String?, name: u['display_name'] as String),
-                title: Text(u['display_name'] as String),
-                onTap: () async {
-                  final conv = await _db.rpc('get_or_create_dm', params: {'other': u['id']});
-                  final info = await ChatRepo.load(conv as String);
-                  if (!context.mounted) return;
-                  close(context, null);
-                  await onOpen(info);
-                },
-              ),
-          ],
-        );
-      },
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0, title: Text(t(context, 'archived'))),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _list.isEmpty
+              ? Center(child: Text(t(context, 'noChats'), style: const TextStyle(color: HC.dim)))
+              : ListView(children: [
+                  for (final c in _list)
+                    ListTile(
+                      leading: c.info.isGroup
+                          ? const CircleAvatar(radius: 26, backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
+                          : Avatar(url: c.info.avatar(_me), name: c.info.title(_me), radius: 26),
+                      title: Text(c.info.title(_me)),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.unarchive_outlined, color: HC.cyan),
+                        tooltip: t(context, 'unarchive'),
+                        onPressed: () async {
+                          await ChatListRepo.setPref(c.info.id, {'archived': false});
+                          _load();
+                        },
+                      ),
+                      onTap: () async {
+                        await widget.onOpen(c.info);
+                        _load();
+                      },
+                    ),
+                ]),
     );
   }
 }

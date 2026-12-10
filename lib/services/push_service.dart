@@ -1,23 +1,105 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' show Color;
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../firebase_options.dart';
 
+final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
+const String _channelId = 'textgen_messages';
+void Function(String conversationId)? _tapHandler;
+
+Future<void> _initLocal() async {
+  const init = InitializationSettings(android: AndroidInitializationSettings('ic_stat'));
+  await _local.initialize(
+    init,
+    onDidReceiveNotificationResponse: (r) {
+      final p = r.payload;
+      if (p != null && p.isNotEmpty) _tapHandler?.call(p);
+    },
+  );
+  await _local
+      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      ?.createNotificationChannel(const AndroidNotificationChannel(
+        _channelId,
+        'Messages',
+        description: 'New message notifications',
+        importance: Importance.high,
+      ));
+}
+
+Future<Uint8List?> _download(String url) async {
+  try {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    final req = await client.getUrl(Uri.parse(url));
+    final res = await req.close().timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200) return null;
+    return await consolidateHttpClientResponseBytes(res);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Shows a message notification: TextGen logo (small icon) + sender's profile photo (large icon).
+Future<void> _showFromData(Map<String, dynamic> d) async {
+  final conv = (d['conversation_id'] as String?) ?? '';
+  final title = (d['title'] as String?) ?? 'TextGen';
+  final body = (d['body'] as String?) ?? '';
+  ByteArrayAndroidBitmap? large;
+  final avatar = d['avatar'] as String?;
+  if (avatar != null && avatar.isNotEmpty) {
+    final bytes = await _download(avatar);
+    if (bytes != null) large = ByteArrayAndroidBitmap(bytes);
+  }
+  await _local.show(
+    conv.hashCode & 0x7fffffff,
+    title,
+    body,
+    NotificationDetails(
+      android: AndroidNotificationDetails(
+        _channelId,
+        'Messages',
+        channelDescription: 'New message notifications',
+        importance: Importance.high,
+        priority: Priority.high,
+        icon: 'ic_stat',
+        largeIcon: large,
+        color: const Color(0xFF4DD0FF),
+        styleInformation: BigTextStyleInformation(body),
+      ),
+    ),
+    payload: conv,
+  );
+}
+
 @pragma('vm:entry-point')
 Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: TextGenFirebase.options);
+  await _initLocal();
+  await _showFromData(message.data);
 }
 
-/// Firebase is used only for push notifications. Failures never break the app.
+/// Firebase is used only for push delivery. Failures never break the app.
 class PushService {
   static bool _ready = false;
   static String? _token;
+
+  /// Set by the open chat screen so we do not notify about the chat you are looking at.
+  static String? activeConversationId;
 
   static Future<void> init() async {
     try {
       await Firebase.initializeApp(options: TextGenFirebase.options);
       FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
+      await _initLocal();
+      FirebaseMessaging.onMessage.listen((m) {
+        if (m.data['conversation_id'] != activeConversationId) _showFromData(m.data);
+      });
       _ready = true;
     } catch (_) {}
   }
@@ -37,14 +119,13 @@ class PushService {
   /// Opens the chat when the user taps a notification.
   static Future<void> listenOpen(void Function(String conversationId) onOpen) async {
     if (!_ready) return;
+    _tapHandler = onOpen;
     try {
-      FirebaseMessaging.onMessageOpenedApp.listen((m) {
-        final id = m.data['conversation_id'] as String?;
-        if (id != null) onOpen(id);
-      });
-      final initial = await FirebaseMessaging.instance.getInitialMessage();
-      final id = initial?.data['conversation_id'] as String?;
-      if (id != null) Future.delayed(const Duration(milliseconds: 800), () => onOpen(id));
+      final launch = await _local.getNotificationAppLaunchDetails();
+      final id = launch?.notificationResponse?.payload;
+      if (launch?.didNotificationLaunchApp == true && id != null && id.isNotEmpty) {
+        Future.delayed(const Duration(milliseconds: 800), () => onOpen(id));
+      }
     } catch (_) {}
   }
 

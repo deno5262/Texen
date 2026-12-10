@@ -8,7 +8,8 @@ final _db = Supabase.instance.client;
 
 /// Pops with the new conversation id.
 class NewGroupScreen extends StatefulWidget {
-  const NewGroupScreen({super.key});
+  final String? preselected;
+  const NewGroupScreen({super.key, this.preselected});
   @override
   State<NewGroupScreen> createState() => _NewGroupScreenState();
 }
@@ -22,6 +23,7 @@ class _NewGroupScreenState extends State<NewGroupScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.preselected != null) _picked.add(widget.preselected!);
     _db
         .from('profiles')
         .select()

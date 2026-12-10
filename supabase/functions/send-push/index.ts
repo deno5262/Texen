@@ -57,17 +57,28 @@ Deno.serve(async (req) => {
 
     const { data: members } = await admin.from("conversation_members")
       .select("user_id").eq("conversation_id", msg.conversation_id).neq("user_id", msg.sender_id);
-    const recipientIds = (members ?? []).map((m) => m.user_id);
+    let recipientIds = (members ?? []).map((m) => m.user_id);
     if (!recipientIds.length) return new Response("no recipients", { headers: cors });
+
+    // skip people who muted this chat, blocked or restricted the sender
+    const { data: prefs } = await admin.from("conversation_prefs")
+      .select("user_id,muted_until").eq("conversation_id", msg.conversation_id).in("user_id", recipientIds);
+    const muted = new Set((prefs ?? []).filter((p) => p.muted_until && new Date(p.muted_until) > new Date()).map((p) => p.user_id));
+    const { data: blocks } = await admin.from("user_blocks")
+      .select("user_id,blocked,restricted").eq("target_id", msg.sender_id).in("user_id", recipientIds);
+    const silenced = new Set((blocks ?? []).filter((b) => b.blocked || b.restricted).map((b) => b.user_id));
+    recipientIds = recipientIds.filter((id) => !muted.has(id) && !silenced.has(id));
+    if (!recipientIds.length) return new Response("all muted", { headers: cors });
 
     const { data: tokens } = await admin.from("device_tokens").select("token").in("user_id", recipientIds);
     if (!tokens?.length) return new Response("no tokens", { headers: cors });
 
-    const { data: sender } = await admin.from("profiles").select("display_name").eq("id", msg.sender_id).single();
+    const { data: sender } = await admin.from("profiles").select("display_name,avatar_url").eq("id", msg.sender_id).single();
     const { data: conv } = await admin.from("conversations").select("is_group,title").eq("id", msg.conversation_id).single();
     const senderName = sender?.display_name ?? "TextGen";
     const title = conv?.is_group ? (conv.title ?? "Group") : senderName;
-    const body = conv?.is_group ? `${senderName}: ${msg.body}` : msg.body;
+    const text = msg.deleted_at ? "" : msg.kind === "image" ? "📷 Photo" : msg.kind === "voice" ? "🎤 Voice message" : msg.body;
+    const body = conv?.is_group ? `${senderName}: ${text}` : text;
 
     const saRaw = Deno.env.get("FCM_SERVICE_ACCOUNT");
     if (!saRaw) return new Response("FCM_SERVICE_ACCOUNT secret missing", { status: 500, headers: cors });
@@ -81,8 +92,12 @@ Deno.serve(async (req) => {
         body: JSON.stringify({
           message: {
             token,
-            notification: { title, body: body.slice(0, 200) },
-            data: { conversation_id: msg.conversation_id },
+            data: {
+              conversation_id: msg.conversation_id,
+              title,
+              body: body.slice(0, 200),
+              avatar: sender?.avatar_url ?? "",
+            },
             android: { priority: "HIGH" },
           },
         }),

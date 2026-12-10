@@ -12,7 +12,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../services/fx.dart';
+import '../services/chat_list_repo.dart';
 import '../services/media_service.dart';
+import '../services/push_service.dart';
 import '../services/presence_service.dart';
 import '../widgets/hud.dart';
 
@@ -40,6 +42,14 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _shareName = false;
   bool _loadingOlder = false;
   bool _hasMore = true;
+
+  Set<String> _hidden = {};
+  String? _pinnedId;
+  Map<String, dynamic>? _pinnedMsg;
+  Map<String, DateTime> _reads = {};
+  String? _selectedId;
+  bool _iBlocked = false;
+  RealtimeChannel? _extraCh;
 
   Map<String, dynamic>? _replyTo;
   Map<String, dynamic>? _editing;
@@ -86,6 +96,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
     PresenceService.instance.addListener(_refresh);
+    PushService.activeConversationId = widget.info.id;
     _init();
   }
 
@@ -104,7 +115,25 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
     await _loadMessages();
     await _loadReactions();
+    await _loadExtras();
     _markRead();
+    _extraCh = _db
+        .channel('extras:${_info.id}')
+        .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'pinned_messages',
+            filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq, column: 'conversation_id', value: _info.id),
+            callback: (_) => _loadExtras())
+        .onPostgresChanges(
+            event: PostgresChangeEvent.update,
+            schema: 'public',
+            table: 'conversation_members',
+            filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq, column: 'conversation_id', value: _info.id),
+            callback: (_) => _loadExtras())
+        .subscribe();
 
     final filter = PostgresChangeFilter(
         type: PostgresChangeFilterType.eq, column: 'conversation_id', value: _info.id);
@@ -441,8 +470,225 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _showMenu(Map<String, dynamic> m) {
-    Fx.tap();
+  // ---------- v0.4 helpers ----------
+  List<Map<String, dynamic>> get _visible =>
+      [for (final m in _messages) if (!_hidden.contains(m['id'])) m];
+
+  Future<void> _loadExtras() async {
+    try {
+      final h = await _db.from('hidden_messages').select('message_id').eq('user_id', _me);
+      _hidden = {for (final r in h) r['message_id'] as String};
+    } catch (_) {}
+    try {
+      final p = await _db.from('pinned_messages').select().eq('conversation_id', _info.id).maybeSingle();
+      _pinnedId = p == null ? null : p['message_id'] as String;
+      if (_pinnedId != null && !_messages.any((x) => x['id'] == _pinnedId)) {
+        final pm = await _db.from('messages').select().eq('id', _pinnedId!).maybeSingle();
+        _pinnedMsg = pm == null ? null : Map<String, dynamic>.from(pm);
+      } else {
+        _pinnedMsg = _messages.where((x) => x['id'] == _pinnedId).firstOrNull;
+      }
+    } catch (_) {}
+    try {
+      final r = await _db
+          .from('conversation_members')
+          .select('user_id, last_read_at')
+          .eq('conversation_id', _info.id)
+          .neq('user_id', _me);
+      _reads = {for (final x in r) x['user_id'] as String: DateTime.parse(x['last_read_at'] as String).toLocal()};
+    } catch (_) {}
+    if (!_info.isGroup) {
+      try {
+        final otherId = _info.other(_me)?['id'] as String?;
+        if (otherId != null) {
+          final b = await _db.from('user_blocks').select().eq('user_id', _me).eq('target_id', otherId).maybeSingle();
+          _iBlocked = b != null && b['blocked'] == true;
+        }
+      } catch (_) {}
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// Members (other than me) whose latest read message of mine is [m].
+  List<Map<String, dynamic>> _seenBy(Map<String, dynamic> m) {
+    final vis = _visible;
+    final created = DateTime.parse(m['created_at'] as String).toLocal();
+    final out = <Map<String, dynamic>>[];
+    for (final e in _reads.entries) {
+      if (e.value.isBefore(created)) continue;
+      // is there a newer message of mine that this user has also read?
+      final newer = vis.any((x) =>
+          x['sender_id'] == _me &&
+          DateTime.parse(x['created_at'] as String).toLocal().isAfter(created) &&
+          !DateTime.parse(x['created_at'] as String).toLocal().isAfter(e.value));
+      if (newer) continue;
+      final p = _info.member(e.key);
+      if (p != null) out.add(p);
+    }
+    return out;
+  }
+
+  Future<void> _hideForMe(Map<String, dynamic> m) async {
+    try {
+      await _db.from('hidden_messages').upsert({'user_id': _me, 'message_id': m['id']});
+      setState(() => _hidden = {..._hidden, m['id'] as String});
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  Future<void> _togglePin(Map<String, dynamic> m) async {
+    try {
+      if (_pinnedId == m['id']) {
+        await _db.from('pinned_messages').delete().eq('conversation_id', _info.id);
+      } else {
+        await _db.from('pinned_messages').upsert(
+            {'conversation_id': _info.id, 'message_id': m['id'], 'pinned_by': _me},
+            onConflict: 'conversation_id');
+      }
+      await _loadExtras();
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  Future<void> _remind(Map<String, dynamic> m) async {
+    final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day + 1, 9);
+    final options = <String, DateTime>{
+      t(context, 'remind20'): now.add(const Duration(minutes: 20)),
+      t(context, 'remind1h'): now.add(const Duration(hours: 1)),
+      t(context, 'remind3h'): now.add(const Duration(hours: 3)),
+      t(context, 'remindTomorrow'): tomorrow,
+    };
+    final picked = await showModalBottomSheet<DateTime>(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(t(context, 'remindLabel'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          for (final e in options.entries)
+            ListTile(
+              leading: const Icon(Icons.alarm, color: HC.cyan),
+              title: Text(e.key),
+              onTap: () => Navigator.pop(ctx, e.value),
+            ),
+        ]),
+      ),
+    );
+    if (picked == null) return;
+    try {
+      await _db.from('reminders').insert({
+        'user_id': _me,
+        'conversation_id': _info.id,
+        'message_id': m['id'],
+        'preview': _previewText(m),
+        'remind_at': picked.toUtc().toIso8601String(),
+      });
+      _snack('reminderSet');
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  Future<void> _forward(Map<String, dynamic> m) async {
+    List<ChatPreview> chats = [];
+    try {
+      chats = await ChatListRepo.load();
+    } catch (_) {}
+    if (!mounted) return;
+    final target = await showModalBottomSheet<ChatPreview>(
+      context: context,
+      backgroundColor: HC.panel,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.7),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(t(context, 'forwardTo'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                for (final c in chats)
+                  ListTile(
+                    leading: c.info.isGroup
+                        ? const CircleAvatar(backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
+                        : Avatar(url: c.info.avatar(_me), name: c.info.title(_me)),
+                    title: Text(c.info.title(_me)),
+                    onTap: () => Navigator.pop(ctx, c),
+                  ),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+    if (target == null) return;
+    try {
+      var media = m['media_url'] as String?;
+      if (media != null && target.info.id != _info.id) {
+        final ext = media.contains('.') ? media.substring(media.lastIndexOf('.')) : '';
+        final dest = '${target.info.id}/${DateTime.now().microsecondsSinceEpoch}$ext';
+        try {
+          await _db.storage.from('chat-media').copy(media, dest);
+          media = dest;
+        } catch (_) {}
+      }
+      final row = await _db
+          .from('messages')
+          .insert({
+            'conversation_id': target.info.id,
+            'sender_id': _me,
+            'kind': m['kind'],
+            'body': m['body'],
+            if (media != null) 'media_url': media,
+            if (m['duration_ms'] != null) 'duration_ms': m['duration_ms'],
+          })
+          .select()
+          .single();
+      _db.functions.invoke('send-push', body: {'message_id': row['id']}).catchError((_) => FunctionResponse(status: 0));
+      if (target.info.id == _info.id) _addMessage(Map<String, dynamic>.from(row));
+      _snack('forwarded');
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  void _deleteSheet(Map<String, dynamic> m) {
+    final mine = m['sender_id'] == _me;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.visibility_off_outlined, color: HC.cyan),
+            title: Text(t(context, 'deleteForYou')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _hideForMe(m);
+            },
+          ),
+          if (mine)
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: HC.red),
+              title: Text(t(context, 'unsendEveryone'), style: const TextStyle(color: HC.red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _unsend(m);
+              },
+            ),
+        ]),
+      ),
+    );
+  }
+
+  void _moreSheet(Map<String, dynamic> m) {
     final mine = m['sender_id'] == _me;
     final isText = m['kind'] == 'text';
     showModalBottomSheet(
@@ -450,40 +696,30 @@ class _ChatScreenState extends State<ChatScreen> {
       backgroundColor: HC.panel,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 14, 8, 8),
-            child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-              for (final e in ['👍', '❤️', '😂', '😮', '😢', '😡'])
-                GestureDetector(
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _react(m['id'] as String, e);
-                  },
-                  child: Text(e, style: const TextStyle(fontSize: 30)),
-                ),
-            ]),
-          ),
           ListTile(
-            leading: const Icon(Icons.reply, color: HC.cyan),
-            title: Text(t(context, 'reply')),
+            leading: const Icon(Icons.alarm_add_outlined, color: HC.cyan),
+            title: Text(t(context, 'setReminder')),
             onTap: () {
               Navigator.pop(ctx);
-              setState(() {
-                _replyTo = m;
-                _editing = null;
-              });
+              _remind(m);
             },
           ),
-          if (isText)
-            ListTile(
-              leading: const Icon(Icons.copy, color: HC.cyan),
-              title: Text(t(context, 'copy')),
-              onTap: () {
-                Navigator.pop(ctx);
-                Clipboard.setData(ClipboardData(text: m['body'] as String));
-                _snack('copied');
-              },
-            ),
+          ListTile(
+            leading: const Icon(Icons.push_pin_outlined, color: HC.cyan),
+            title: Text(t(context, _pinnedId == m['id'] ? 'unpinMessage' : 'pinMessage')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _togglePin(m);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.forward_to_inbox_outlined, color: HC.cyan),
+            title: Text(t(context, 'forward')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _forward(m);
+            },
+          ),
           if (mine && isText)
             ListTile(
               leading: const Icon(Icons.edit, color: HC.cyan),
@@ -498,17 +734,157 @@ class _ChatScreenState extends State<ChatScreen> {
                 });
               },
             ),
-          if (mine)
-            ListTile(
-              leading: const Icon(Icons.delete_outline, color: HC.red),
-              title: Text(t(context, 'unsend'), style: const TextStyle(color: HC.red)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _unsend(m);
-              },
-            ),
         ]),
       ),
+    );
+  }
+
+  static const _moreEmojis = [
+    '👍', '❤️', '😂', '😮', '😢', '😡', '🙏', '🔥', '🎉', '👏', '😍', '🥳', '😎', '🤔', '😭', '💯', '👀', '🙌',
+    '😅', '🤣', '😊', '😘', '🥰', '😴', '🤯', '💪', '👌', '✅', '❌', '💔', '😇', '🤝',
+  ];
+
+  Future<void> _pickEmoji(Map<String, dynamic> m) async {
+    final e = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Wrap(spacing: 14, runSpacing: 14, alignment: WrapAlignment.center, children: [
+            for (final x in _moreEmojis)
+              GestureDetector(onTap: () => Navigator.pop(ctx, x), child: Text(x, style: const TextStyle(fontSize: 32))),
+          ]),
+        ),
+      ),
+    );
+    if (e != null) _react(m['id'] as String, e);
+  }
+
+  void _showMenu(Map<String, dynamic> m) {
+    Fx.tap();
+    final mine = m['sender_id'] == _me;
+    final isText = m['kind'] == 'text';
+    final myReact = (_reactions[m['id']] ?? []).where((r) => r['user_id'] == _me).map((r) => r['emoji']).firstOrNull;
+
+    Widget action(IconData icon, String label, VoidCallback onTap, {Color color = HC.text}) => Expanded(
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, color: color),
+                const SizedBox(height: 4),
+                Text(label, style: TextStyle(color: color, fontSize: 12)),
+              ]),
+            ),
+          ),
+        );
+
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'menu',
+      barrierColor: Colors.black.withOpacity(0.72),
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (ctx, _, __) {
+        void close() => Navigator.pop(ctx);
+        return Material(
+          color: Colors.transparent,
+          child: SafeArea(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: close,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: HC.panel,
+                          borderRadius: BorderRadius.circular(30),
+                          border: Border.all(color: HC.border),
+                        ),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          for (final e in ['❤️', '😆', '😮', '😢', '😡', '👍'])
+                            GestureDetector(
+                              onTap: () {
+                                close();
+                                _react(m['id'] as String, e);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(6),
+                                margin: const EdgeInsets.symmetric(horizontal: 2),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: myReact == e ? HC.cyan.withOpacity(0.3) : Colors.transparent,
+                                ),
+                                child: Text(e, style: const TextStyle(fontSize: 28)),
+                              ),
+                            ),
+                          GestureDetector(
+                            onTap: () {
+                              close();
+                              _pickEmoji(m);
+                            },
+                            child: Container(
+                              margin: const EdgeInsets.only(left: 4),
+                              padding: const EdgeInsets.all(6),
+                              decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.panel2),
+                              child: const Icon(Icons.add, color: HC.cyan),
+                            ),
+                          ),
+                        ]),
+                      ),
+                      const SizedBox(height: 14),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.4),
+                        child: SingleChildScrollView(child: _bubbleBox(m, mine, preview: true)),
+                      ),
+                      const SizedBox(height: 14),
+                      Container(
+                        width: MediaQuery.of(context).size.width - 32,
+                        decoration: BoxDecoration(
+                          color: HC.panel,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: HC.border),
+                        ),
+                        child: Row(children: [
+                          action(Icons.reply, t(context, 'reply'), () {
+                            close();
+                            setState(() {
+                              _replyTo = m;
+                              _editing = null;
+                            });
+                          }),
+                          if (isText)
+                            action(Icons.copy, t(context, 'copy'), () {
+                              close();
+                              Clipboard.setData(ClipboardData(text: m['body'] as String));
+                              _snack('copied');
+                            }),
+                          action(Icons.delete_outline, t(context, 'delete'), () {
+                            close();
+                            _deleteSheet(m);
+                          }, color: HC.red),
+                          action(Icons.more_horiz, t(context, 'more'), () {
+                            close();
+                            _moreSheet(m);
+                          }),
+                        ]),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -565,6 +941,8 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_msgCh != null) _db.removeChannel(_msgCh!);
     if (_typingCh != null) _db.removeChannel(_typingCh!);
     if (_reactCh != null) _db.removeChannel(_reactCh!);
+    if (_extraCh != null) _db.removeChannel(_extraCh!);
+    if (PushService.activeConversationId == _info.id) PushService.activeConversationId = null;
     _player.dispose();
     _recorder.dispose();
     _input.dispose();
@@ -626,56 +1004,107 @@ class _ChatScreenState extends State<ChatScreen> {
         actions: [IconButton(icon: const Icon(Icons.info_outline), onPressed: _showInfo)],
       ),
       body: Column(children: [
+        if (_pinnedId != null && _pinnedMsg != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(10, 0, 10, 4),
+            padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+            decoration: BoxDecoration(
+              color: HC.panel,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: HC.border),
+            ),
+            child: Row(children: [
+              const Icon(Icons.push_pin, color: HC.cyan, size: 16),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(_previewText(_pinnedMsg!),
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+              ),
+              IconButton(
+                  icon: const Icon(Icons.close, size: 16),
+                  tooltip: t(context, 'unpinMessage'),
+                  onPressed: () => _togglePin(_pinnedMsg!)),
+            ]),
+          ),
         Expanded(
           child: ListView.builder(
             controller: _scroll,
             reverse: true,
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-            itemCount: _messages.length,
+            itemCount: _visible.length,
             itemBuilder: (_, i) => _row(i),
           ),
         ),
-        SafeArea(top: false, child: _inputBar()),
+        SafeArea(
+          top: false,
+          child: _iBlocked
+              ? Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(children: [
+                    const Icon(Icons.block, color: HC.red, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(t(context, 'youBlocked'), style: const TextStyle(color: HC.dim))),
+                    TextButton(
+                      onPressed: () async {
+                        final id = _info.other(_me)?['id'] as String?;
+                        if (id == null) return;
+                        await ChatListRepo.setBlock(id, blocked: false);
+                        _loadExtras();
+                      },
+                      child: Text(t(context, 'unblock')),
+                    ),
+                  ]),
+                )
+              : _inputBar(),
+        ),
       ]),
     );
   }
 
   Widget _row(int i) {
-    final m = _messages[i];
+    final vis = _visible;
+    final m = vis[i];
     final created = DateTime.parse(m['created_at'] as String).toLocal();
-    final older = i + 1 < _messages.length ? DateTime.parse(_messages[i + 1]['created_at'] as String).toLocal() : null;
+    final older = i + 1 < vis.length ? DateTime.parse(vis[i + 1]['created_at'] as String).toLocal() : null;
     final showDay = older == null || older.year != created.year || older.month != created.month || older.day != created.day;
+    final selected = _selectedId == m['id'];
     return Column(children: [
       if (showDay)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 10),
           child: Text(_dayLabel(created), style: const TextStyle(color: HC.dim, fontSize: 12)),
         ),
-      _bubble(i, m, created),
+      if (selected)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(DateFormat('d MMM yyyy, h:mm a').format(created),
+              style: const TextStyle(color: HC.dim, fontSize: 12)),
+        ),
+      _bubble(i, vis, m, created, selected),
     ]);
   }
 
-  Widget _bubble(int i, Map<String, dynamic> m, DateTime created) {
-    final mine = m['sender_id'] == _me;
+  Widget _bubbleBox(Map<String, dynamic> m, bool mine, {bool preview = false, bool prevSame = false, bool nextSame = false}) {
     final deleted = m['deleted_at'] != null;
-    final group = _info.isGroup;
-    final sender = _info.member(m['sender_id'] as String);
-    final senderName = (sender?['display_name'] as String?) ?? '';
     final fg = mine ? HC.onCyan : HC.text;
-    final isLastMine = mine && _messages.indexWhere((x) => x['sender_id'] == _me) == i;
-    final maxW = MediaQuery.of(context).size.width * 0.74;
+    final maxW = MediaQuery.of(context).size.width * 0.72;
+
+    // big thumbs-up like: no bubble
+    if (!deleted && m['kind'] == 'text' && (m['body'] as String) == '👍') {
+      return const Padding(padding: EdgeInsets.symmetric(vertical: 2), child: Text('👍', style: TextStyle(fontSize: 52)));
+    }
 
     Widget content;
     if (deleted) {
-      content = Text(t(context, 'removed'),
-          style: TextStyle(color: fg.withOpacity(0.7), fontStyle: FontStyle.italic));
+      content = Text(t(context, 'removed'), style: const TextStyle(color: HC.dim, fontStyle: FontStyle.italic));
     } else if (m['kind'] == 'image') {
-      content = _SignedImage(path: m['media_url'] as String);
+      content = preview ? const Icon(Icons.image, color: HC.dim, size: 48) : _SignedImage(path: m['media_url'] as String);
     } else if (m['kind'] == 'voice') {
       content = _voiceTile(m, fg);
     } else {
-      content = Text(m['body'] as String, style: TextStyle(color: fg, fontSize: 16));
+      content = Text(m['body'] as String, style: TextStyle(color: fg, fontSize: 16, height: 1.25));
     }
+    final isImage = !deleted && m['kind'] == 'image' && !preview;
 
     Widget? quote;
     if (m['reply_to'] != null && !deleted) {
@@ -686,40 +1115,60 @@ class _ChatScreenState extends State<ChatScreen> {
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
         decoration: BoxDecoration(
           color: fg.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(8),
           border: Border(left: BorderSide(color: fg.withOpacity(0.7), width: 3)),
         ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (who.isNotEmpty)
-            Text(who, style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.bold)),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (who.isNotEmpty) Text(who, style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.bold)),
           Text(orig == null ? '…' : _previewText(orig),
               maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg.withOpacity(0.85), fontSize: 13)),
         ]),
       );
     }
 
-    final bubble = Container(
+    const big = Radius.circular(20);
+    const small = Radius.circular(5);
+    final radius = mine
+        ? BorderRadius.only(
+            topLeft: big, bottomLeft: big, topRight: prevSame ? small : big, bottomRight: nextSame ? small : big)
+        : BorderRadius.only(
+            topRight: big, bottomRight: big, topLeft: prevSame ? small : big, bottomLeft: nextSame ? small : big);
+
+    return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: maxW),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-      decoration: BoxDecoration(
-        color: deleted ? Colors.transparent : (mine ? HC.cyan : HC.panel),
-        border: Border.all(color: deleted ? HC.border : (mine ? HC.cyan : HC.border)),
-        borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(16),
-          topRight: const Radius.circular(16),
-          bottomLeft: Radius.circular(mine ? 16 : 4),
-          bottomRight: Radius.circular(mine ? 4 : 16),
+      child: Container(
+        padding: isImage ? const EdgeInsets.all(3) : const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: deleted ? Colors.transparent : (mine ? HC.cyan : HC.panel),
+          border: Border.all(color: deleted ? HC.border : (mine ? HC.cyan : HC.border)),
+          borderRadius: radius,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (quote != null) quote,
+            content,
+            if (m['edited_at'] != null && !deleted)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(t(context, 'edited'), style: TextStyle(color: fg.withOpacity(0.6), fontSize: 10)),
+              ),
+          ],
         ),
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
-        if (quote != null) Align(alignment: Alignment.centerLeft, child: quote),
-        Align(alignment: Alignment.centerLeft, child: content),
-        const SizedBox(height: 3),
-        Text(
-          '${m['edited_at'] != null && !deleted ? '${t(context, 'edited')} · ' : ''}${DateFormat.jm().format(created)}',
-          style: TextStyle(color: fg.withOpacity(0.6), fontSize: 10),
-        ),
-      ]),
     );
+  }
+
+  Widget _bubble(int i, List<Map<String, dynamic>> vis, Map<String, dynamic> m, DateTime created, bool selected) {
+    final mine = m['sender_id'] == _me;
+    final deleted = m['deleted_at'] != null;
+    final group = _info.isGroup;
+    final sender = _info.member(m['sender_id'] as String);
+    final senderName = (sender?['display_name'] as String?) ?? '';
+    // list is newest-first: i+1 is older, i-1 is newer
+    final prevSame = i + 1 < vis.length && vis[i + 1]['sender_id'] == m['sender_id'];
+    final nextSame = i - 1 >= 0 && vis[i - 1]['sender_id'] == m['sender_id'];
 
     final reacts = _reactions[m['id']] ?? [];
     final counts = <String, int>{};
@@ -727,60 +1176,90 @@ class _ChatScreenState extends State<ChatScreen> {
       counts[r['emoji'] as String] = (counts[r['emoji']] ?? 0) + 1;
     }
 
+    // seen info (my messages only)
+    final seenBy = mine && !deleted ? _seenBy(m) : <Map<String, dynamic>>[];
+    final isLastMine = mine && vis.indexWhere((x) => x['sender_id'] == _me) == i;
+    final seenAt = m['seen_at'] != null ? DateTime.parse(m['seen_at'] as String).toLocal() : null;
+
+    Widget? footer;
+    if (mine && !deleted) {
+      if (seenBy.isNotEmpty) {
+        footer = Row(mainAxisSize: MainAxisSize.min, children: [
+          if (selected)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Text(
+                  seenAt != null && !group ? '${t(context, 'seen')} ${DateFormat.jm().format(seenAt)}' : t(context, 'seen'),
+                  style: const TextStyle(color: HC.dim, fontSize: 11)),
+            ),
+          for (final p in seenBy.take(6))
+            Padding(
+              padding: const EdgeInsets.only(left: 2),
+              child: Avatar(url: p['avatar_url'] as String?, name: p['display_name'] as String, radius: 8),
+            ),
+        ]);
+      } else if (isLastMine || selected) {
+        footer = Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.check_circle_outline, size: 13, color: HC.dim.withOpacity(0.9)),
+          const SizedBox(width: 4),
+          Text(t(context, 'sent'), style: const TextStyle(color: HC.dim, fontSize: 11)),
+        ]);
+      }
+    }
+
+    final bubble = GestureDetector(
+      onTap: () => setState(() => _selectedId = selected ? null : m['id'] as String),
+      onLongPress: deleted ? null : () => _showMenu(m),
+      child: _bubbleBox(m, mine, prevSame: prevSame, nextSame: nextSame),
+    );
+
+    final column = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        if (!mine && group && !prevSame)
+          Padding(
+            padding: const EdgeInsets.only(left: 6, bottom: 2),
+            child: Text(senderName, style: const TextStyle(color: HC.dim, fontSize: 11)),
+          ),
+        bubble,
+        if (counts.isNotEmpty && !deleted)
+          Transform.translate(
+            offset: const Offset(0, -4),
+            child: Wrap(spacing: 4, children: [
+              for (final e in counts.entries)
+                GestureDetector(
+                  onTap: () => _react(m['id'] as String, e.key),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: HC.panel2,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: HC.border),
+                    ),
+                    child: Text(e.value > 1 ? '${e.key} ${e.value}' : e.key, style: const TextStyle(fontSize: 13)),
+                  ),
+                ),
+            ]),
+          ),
+        if (footer != null) Padding(padding: const EdgeInsets.only(top: 2, right: 2, bottom: 2), child: footer),
+      ],
+    );
+
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: EdgeInsets.only(top: prevSame ? 1.5 : 6, bottom: nextSame ? 1.5 : 2),
       child: Row(
         mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (!mine && group)
+          if (!mine)
             Padding(
               padding: const EdgeInsets.only(right: 6),
-              child: Avatar(url: sender?['avatar_url'] as String?, name: senderName, radius: 14),
+              child: nextSame
+                  ? const SizedBox(width: 28)
+                  : Avatar(url: sender?['avatar_url'] as String?, name: senderName, radius: 14),
             ),
-          Flexible(
-            child: Column(
-              crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-              children: [
-                if (!mine && group)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4, bottom: 2),
-                    child: Text(senderName, style: const TextStyle(color: HC.dim, fontSize: 11)),
-                  ),
-                GestureDetector(onLongPress: deleted ? null : () => _showMenu(m), child: bubble),
-                if (counts.isNotEmpty && !deleted)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 3),
-                    child: Wrap(spacing: 4, children: [
-                      for (final e in counts.entries)
-                        GestureDetector(
-                          onTap: () => _react(m['id'] as String, e.key),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: HC.panel2,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: HC.border),
-                            ),
-                            child: Text(e.value > 1 ? '${e.key} ${e.value}' : e.key,
-                                style: const TextStyle(fontSize: 13)),
-                          ),
-                        ),
-                    ]),
-                  ),
-                if (isLastMine && !group)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, right: 4),
-                    child: Text(
-                      m['seen_at'] != null
-                          ? '${t(context, 'seen')} ${DateFormat.jm().format(DateTime.parse(m['seen_at'] as String).toLocal())}'
-                          : t(context, 'sent'),
-                      style: const TextStyle(color: HC.dim, fontSize: 11),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          Flexible(child: column),
         ],
       ),
     );
