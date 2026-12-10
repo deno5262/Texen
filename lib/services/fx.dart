@@ -1,7 +1,6 @@
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:vibration/vibration.dart';
 
 /// Typing / UI feedback: a short mechanical "system" click + vibration.
 /// Sounds are preloaded once and replayed instantly, so click and vibration fire together with the key press.
@@ -13,7 +12,6 @@ class Fx {
 
   static final Map<String, List<AudioPlayer>> _pools = {};
   static final Map<String, int> _next = {};
-  static bool _canVibrate = false;
 
   static const _files = ['key.wav', 'back.wav', 'send.wav', 'recv.wav'];
 
@@ -24,9 +22,6 @@ class Fx {
       haptic = p.getBool('fx_haptic') ?? true;
       typeSound = p.getBool('fx_type_sound') ?? true;
       typeHaptic = p.getBool('fx_type_haptic') ?? true;
-    } catch (_) {}
-    try {
-      _canVibrate = (await Vibration.hasVibrator()) ?? false;
     } catch (_) {}
     try {
       // let sounds mix with music/other apps instead of stopping them
@@ -83,9 +78,12 @@ class Fx {
     } catch (_) {}
   }
 
+  // ms decides the strength: short = light tick, long = firm
   static void _vib(int ms, int amp) {
-    if (_canVibrate) {
-      Vibration.vibrate(duration: ms, amplitude: amp);
+    if (ms >= 20) {
+      HapticFeedback.mediumImpact();
+    } else if (ms >= 12) {
+      HapticFeedback.lightImpact();
     } else {
       HapticFeedback.selectionClick();
     }
