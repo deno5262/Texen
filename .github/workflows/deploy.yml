@@ -54,7 +54,7 @@ jobs:
             flutter create . --platforms=android --project-name texgen --org com.texgen
           fi
           MANIFEST=android/app/src/main/AndroidManifest.xml
-          for P in INTERNET RECORD_AUDIO VIBRATE; do
+          for P in INTERNET RECORD_AUDIO VIBRATE CAMERA MODIFY_AUDIO_SETTINGS BLUETOOTH_CONNECT SYSTEM_ALERT_WINDOW USE_FULL_SCREEN_INTENT WAKE_LOCK; do
             if ! grep -q "android.permission.$P" "$MANIFEST"; then
               sed -i "s|<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">|&\n    <uses-permission android:name=\"android.permission.$P\"/>|" "$MANIFEST"
             fi
