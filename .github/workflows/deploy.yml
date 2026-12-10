@@ -50,7 +50,7 @@ jobs:
 
       - name: Prepare Android project
         run: |
-          if [ ! -d android ]; then
+          if [ ! -f android/app/build.gradle ] && [ ! -f android/app/build.gradle.kts ]; then
             flutter create . --platforms=android --project-name texgen --org com.texgen
           fi
           MANIFEST=android/app/src/main/AndroidManifest.xml
@@ -70,6 +70,18 @@ jobs:
             grep -q "checkReleaseBuilds" android/app/build.gradle || \
               sed -i '0,/^android {/s//android {\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }/' android/app/build.gradle
           fi
+          # flutter_local_notifications needs core library desugaring
+          if [ -f android/app/build.gradle.kts ]; then
+            if ! grep -q "isCoreLibraryDesugaringEnabled" android/app/build.gradle.kts; then
+              sed -i '0,/compileOptions {/s//compileOptions {\n        isCoreLibraryDesugaringEnabled = true/' android/app/build.gradle.kts
+              printf '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n' >> android/app/build.gradle.kts
+            fi
+          elif [ -f android/app/build.gradle ]; then
+            if ! grep -q "coreLibraryDesugaringEnabled" android/app/build.gradle; then
+              sed -i '0,/compileOptions {/s//compileOptions {\n        coreLibraryDesugaringEnabled true/' android/app/build.gradle
+              printf '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n' >> android/app/build.gradle
+            fi
+          fi
           # same signing key on every build, so new APKs install over the old one
           if [ -f keystore/debug.keystore ]; then
             mkdir -p ~/.android
@@ -79,6 +91,7 @@ jobs:
       - name: Build APK
         run: |
           flutter pub get
+          dart run flutter_launcher_icons
           flutter build apk --release
 
       - name: Read version
