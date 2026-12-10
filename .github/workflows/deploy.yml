@@ -92,7 +92,13 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons
-          flutter build apk --release
+          # Maven/Gradle servers sometimes answer 429 (too many requests): retry a few times
+          for i in 1 2 3; do
+            flutter build apk --release && exit 0
+            echo "Build attempt $i failed, waiting before retry..."
+            sleep $((i * 45))
+          done
+          exit 1
 
       - name: Read version
         id: ver
