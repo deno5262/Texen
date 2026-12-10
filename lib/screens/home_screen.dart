@@ -12,6 +12,7 @@ import '../widgets/hud.dart';
 import 'chat_screen.dart';
 import 'new_group_screen.dart';
 import 'settings_screen.dart';
+import 'my_profile_screen.dart';
 import 'profile_screens.dart';
 import 'story_screens.dart';
 
@@ -163,28 +164,43 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (id != null) _open(await ChatRepo.load(id));
   }
 
+  Future<void> _openMyProfile() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const MyProfileScreen()));
+    _loadExtras();
+  }
+
   // ---------- stories ----------
   Future<void> _addStory() async {
-    final src = await showModalBottomSheet<ImageSourceChoice>(
+    final pick = await showModalBottomSheet<List<Object>>(
       context: context,
       backgroundColor: HC.panel,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
             leading: const Icon(Icons.photo_camera_outlined, color: HC.cyan),
-            title: Text(t(context, 'camera')),
-            onTap: () => Navigator.pop(ctx, ImageSourceChoice.camera),
+            title: Text(t(context, 'takePhoto')),
+            onTap: () => Navigator.pop(ctx, [ImageSource.camera, false]),
           ),
           ListTile(
             leading: const Icon(Icons.photo_library_outlined, color: HC.cyan),
-            title: Text(t(context, 'photo')),
-            onTap: () => Navigator.pop(ctx, ImageSourceChoice.gallery),
+            title: Text(t(context, 'pickPhoto')),
+            onTap: () => Navigator.pop(ctx, [ImageSource.gallery, false]),
+          ),
+          ListTile(
+            leading: const Icon(Icons.videocam_outlined, color: HC.cyan),
+            title: Text(t(context, 'recordVideo')),
+            onTap: () => Navigator.pop(ctx, [ImageSource.camera, true]),
+          ),
+          ListTile(
+            leading: const Icon(Icons.video_library_outlined, color: HC.cyan),
+            title: Text(t(context, 'pickVideo')),
+            onTap: () => Navigator.pop(ctx, [ImageSource.gallery, true]),
           ),
         ]),
       ),
     );
-    if (src == null) return;
-    final ok = await StoryRepo.add(src.source);
+    if (pick == null) return;
+    final ok = await StoryRepo.add(pick[0] as ImageSource, video: pick[1] as bool);
     if (!mounted) return;
     if (ok) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyPosted'))));
@@ -368,7 +384,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       padding: const EdgeInsets.fromLTRB(14, 8, 8, 4),
       child: Row(children: [
         GestureDetector(
-          onTap: () => setState(() => _tab = 2),
+          onTap: _openMyProfile,
           child: Avatar(
               url: _meProfile?['avatar_url'] as String?,
               name: (_meProfile?['display_name'] as String?) ?? '?',
@@ -467,106 +483,140 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _storiesRow() {
-    final active = <Map<String, dynamic>>[
-      for (final c in _chats)
-        if (!c.info.isGroup &&
-            c.info.other(_me) != null &&
-            PresenceService.instance.isOnline(c.info.other(_me)!['id'] as String))
-          c.info.other(_me)!
-    ];
     final myIndex = _stories.indexWhere((g) => g.userId == _me);
+    final myNote = _meProfile != null && noteActive(_meProfile!) ? _meProfile!['note'] as String : null;
+    final byId = <String, Map<String, dynamic>>{for (final p in _people) p['id'] as String: p};
+    final order = <String>[];
+    for (final g in _stories) {
+      if (g.userId != _me) {
+        order.add(g.userId);
+        byId.putIfAbsent(g.userId, () => g.user);
+      }
+    }
+    for (final p in _people) {
+      if (noteActive(p) && !order.contains(p['id'])) order.add(p['id'] as String);
+    }
+    for (final c in _chats) {
+      if (c.info.isGroup) continue;
+      final o = c.info.other(_me);
+      if (o == null) continue;
+      final id = o['id'] as String;
+      if (PresenceService.instance.isOnline(id) && !order.contains(id)) {
+        order.add(id);
+        byId.putIfAbsent(id, () => o);
+      }
+    }
     return SizedBox(
-      height: 104,
+      height: 112,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         children: [
-          // Add story
+          // me: profile photo with "+" (story) and my note bubble on top
           _storyItem(
-            label: t(context, 'addStory'),
+            label: myIndex >= 0 ? t(context, 'yourStory') : t(context, 'addStory'),
             onTap: myIndex >= 0 ? () => _viewStory(myIndex) : _addStory,
-            onLongPress: _addStory,
-            child: Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: HC.panel,
-                border: Border.all(color: myIndex >= 0 ? HC.cyan : HC.border, width: myIndex >= 0 ? 2.5 : 1.2),
-              ),
-              child: const Icon(Icons.add, color: HC.cyan, size: 30),
+            child: _bubbleAvatar(
+              _meProfile,
+              ring: myIndex >= 0,
+              note: myNote,
+              notePlaceholder: true,
+              onNoteTap: () async {
+                if (await editMyNote(context, current: myNote)) _loadExtras();
+              },
+              onPlus: _addStory,
             ),
           ),
-          // my note
-          _storyItem(
-            label: t(context, 'yourNote'),
-            onTap: () async {
-              final cur = _meProfile != null && noteActive(_meProfile!) ? _meProfile!['note'] as String? : null;
-              if (await editMyNote(context, current: cur)) _loadExtras();
-            },
-            child: _noteAvatar(_meProfile, mine: true),
-          ),
-          for (final u in _people)
-            if (noteActive(u))
+          for (final id in order)
+            if (byId[id] != null)
               _storyItem(
-                label: Nick.of(u),
-                onTap: () => _openUser(u),
-                child: _noteAvatar(u),
-              ),
-          for (var i = 0; i < _stories.length; i++)
-            if (_stories[i].userId != _me)
-              _storyItem(
-                label: _stories[i].user['display_name'] as String,
-                onTap: () => _viewStory(i),
-                child: Container(
-                  padding: const EdgeInsets.all(2.5),
-                  decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
-                  child: Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.bg),
-                    child: Avatar(
-                        url: _stories[i].user['avatar_url'] as String?,
-                        name: _stories[i].user['display_name'] as String,
-                        radius: 24),
-                  ),
+                label: Nick.of(byId[id]),
+                onTap: () {
+                  final si = _stories.indexWhere((g) => g.userId == id);
+                  if (si >= 0) {
+                    _viewStory(si);
+                  } else {
+                    _openUser(byId[id]!);
+                  }
+                },
+                child: _bubbleAvatar(
+                  byId[id],
+                  ring: _stories.any((g) => g.userId == id),
+                  note: noteActive(byId[id]!) ? byId[id]!['note'] as String : null,
+                  online: PresenceService.instance.isOnline(id),
+                  onNoteTap: () => _openUser(byId[id]!),
                 ),
-              ),
-          for (final u in active)
-            if (!_stories.any((g) => g.userId == u['id']) && !noteActive(_people.firstWhere((x) => x['id'] == u['id'], orElse: () => <String, dynamic>{})))
-              _storyItem(
-                label: u['display_name'] as String,
-                onTap: () => _openUser(u),
-                child: Avatar(url: u['avatar_url'] as String?, name: u['display_name'] as String, radius: 29, online: true),
               ),
         ],
       ),
     );
   }
 
-  Widget _noteAvatar(Map<String, dynamic>? p, {bool mine = false}) {
-    final has = p != null && noteActive(p);
+  Widget _bubbleAvatar(
+    Map<String, dynamic>? p, {
+    bool ring = false,
+    String? note,
+    bool notePlaceholder = false,
+    bool online = false,
+    VoidCallback? onNoteTap,
+    VoidCallback? onPlus,
+  }) {
+    final avatar = Avatar(
+        url: p?['avatar_url'] as String?,
+        name: (p?['display_name'] as String?) ?? '?',
+        radius: 27,
+        online: online);
     return Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
-      Avatar(
-          url: p?['avatar_url'] as String?,
-          name: (p?['display_name'] as String?) ?? '?',
-          radius: 27,
-          online: !mine && p != null && PresenceService.instance.isOnline(p['id'] as String)),
-      Positioned(
-        top: -6,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 70),
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-          decoration: BoxDecoration(
-            color: has ? HC.cyan : HC.panel,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: has ? HC.cyan : HC.border),
+      ring
+          ? Container(
+              padding: const EdgeInsets.all(2.5),
+              decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
+              child: Container(
+                padding: const EdgeInsets.all(2),
+                decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.bg),
+                child: avatar,
+              ),
+            )
+          : avatar,
+      if (note != null || notePlaceholder)
+        Positioned(
+          top: -10,
+          child: GestureDetector(
+            onTap: onNoteTap,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 70),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: note != null ? HC.cyan : HC.panel,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: note != null ? HC.cyan : HC.border),
+              ),
+              child: Text(note ?? '+ note',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 10, color: note != null ? HC.onCyan : HC.dim, fontWeight: FontWeight.w600)),
+            ),
           ),
-          child: Text(has ? p['note'] as String : '+',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 10, color: has ? HC.onCyan : HC.cyan, fontWeight: FontWeight.w600)),
         ),
-      ),
+      if (onPlus != null)
+        Positioned(
+          right: -2,
+          bottom: -2,
+          child: GestureDetector(
+            onTap: onPlus,
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: HC.cyan,
+                border: Border.all(color: HC.bg, width: 2),
+              ),
+              child: const Icon(Icons.add, size: 15, color: HC.onCyan),
+            ),
+          ),
+        ),
     ]);
   }
 
@@ -575,10 +625,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       onTap: onTap,
       onLongPress: onLongPress,
       child: Container(
-        width: 74,
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        width: 76,
+        padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
         child: Column(children: [
-          SizedBox(height: 60, child: Center(child: child)),
+          SizedBox(height: 62, child: Center(child: child)),
           const SizedBox(height: 6),
           Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
         ]),
@@ -685,7 +735,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 radius: 26),
             title: Text((_meProfile?['display_name'] as String?) ?? '',
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            subtitle: Text(_db.auth.currentUser?.email ?? '', style: const TextStyle(color: HC.dim)),
+            subtitle: Text(t(context, 'editProfile'), style: const TextStyle(color: HC.dim)),
+            onTap: _openMyProfile,
           ),
           const Divider(color: HC.border),
           ListTile(
@@ -736,12 +787,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     ]);
   }
-}
-
-enum ImageSourceChoice { camera, gallery }
-
-extension on ImageSourceChoice {
-  ImageSource get source => this == ImageSourceChoice.camera ? ImageSource.camera : ImageSource.gallery;
 }
 
 class ArchivedScreen extends StatefulWidget {

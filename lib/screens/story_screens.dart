@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:video_player/video_player.dart';
 
 import '../l10n.dart';
+import '../models.dart';
 import '../services/media_service.dart';
 import '../widgets/hud.dart';
 
@@ -39,15 +41,18 @@ class StoryRepo {
 
   static String url(String path) => _db.storage.from('stories').getPublicUrl(path);
 
-  static Future<bool> add(ImageSource source) async {
+  static Future<bool> add(ImageSource source, {bool video = false}) async {
     try {
-      final x = await ImagePicker().pickImage(source: source, maxWidth: 1440, imageQuality: 82);
+      final picker = ImagePicker();
+      final XFile? x = video
+          ? await picker.pickVideo(source: source, maxDuration: const Duration(seconds: 30))
+          : await picker.pickImage(source: source, maxWidth: 1440, imageQuality: 82);
       if (x == null) return false;
       final bytes = await x.readAsBytes();
       final me = _db.auth.currentUser!.id;
-      final path = '$me/${DateTime.now().microsecondsSinceEpoch}.jpg';
-      await Media.upload('stories', path, bytes, x.mimeType ?? 'image/jpeg');
-      await _db.from('stories').insert({'user_id': me, 'media_path': path});
+      final path = '$me/${DateTime.now().microsecondsSinceEpoch}.${video ? 'mp4' : 'jpg'}';
+      await Media.upload('stories', path, bytes, video ? 'video/mp4' : (x.mimeType ?? 'image/jpeg'));
+      await _db.from('stories').insert({'user_id': me, 'media_path': path, 'media_type': video ? 'video' : 'image'});
       return true;
     } catch (_) {
       return false;
@@ -67,6 +72,8 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 5));
   late int _gi = widget.start;
   int _si = 0;
+  VideoPlayerController? _video;
+  int _token = 0; // ignores late callbacks from a story we already left
 
   StoryGroup get _g => widget.groups[_gi];
 
@@ -76,29 +83,59 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     _c.addStatusListener((s) {
       if (s == AnimationStatus.completed) _next();
     });
-    _c.forward();
+    _startCurrent();
   }
 
   @override
   void dispose() {
+    _token++;
     _c.dispose();
+    _video?.dispose();
     super.dispose();
   }
 
-  void _restart() {
-    _c.forward(from: 0);
+  Future<void> _startCurrent() async {
+    final my = ++_token;
+    _c.stop();
+    final old = _video;
+    _video = null;
+    old?.dispose();
+    final story = _g.stories[_si];
+    if (story['media_type'] == 'video') {
+      final vc = VideoPlayerController.networkUrl(Uri.parse(StoryRepo.url(story['media_path'] as String)));
+      _video = vc;
+      if (mounted) setState(() {});
+      try {
+        await vc.initialize();
+        if (my != _token || !mounted) return;
+        final d = vc.value.duration;
+        _c.duration = d.inMilliseconds > 0 ? d : const Duration(seconds: 10);
+        await vc.play();
+        if (mounted) setState(() {});
+        _c.forward(from: 0);
+      } catch (_) {
+        if (my == _token && mounted) {
+          _c.duration = const Duration(seconds: 3);
+          _c.forward(from: 0);
+        }
+      }
+    } else {
+      _c.duration = const Duration(seconds: 5);
+      if (mounted) setState(() {});
+      _c.forward(from: 0);
+    }
   }
 
   void _next() {
     if (_si + 1 < _g.stories.length) {
       setState(() => _si++);
-      _restart();
+      _startCurrent();
     } else if (_gi + 1 < widget.groups.length) {
       setState(() {
         _gi++;
         _si = 0;
       });
-      _restart();
+      _startCurrent();
     } else {
       Navigator.pop(context);
     }
@@ -113,15 +150,42 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
         _si = widget.groups[_gi].stories.length - 1;
       });
     }
-    _restart();
+    _startCurrent();
   }
 
   Future<void> _deleteCurrent() async {
     final s = _g.stories[_si];
     try {
       await _db.from('stories').delete().eq('id', s['id']);
+      await _db.storage.from('stories').remove([s['media_path'] as String]);
     } catch (_) {}
     if (mounted) Navigator.pop(context, true);
+  }
+
+  void _pause() {
+    _c.stop();
+    _video?.pause();
+  }
+
+  void _resume() {
+    _c.forward();
+    _video?.play();
+  }
+
+  Widget _media(Map<String, dynamic> story) {
+    if (story['media_type'] == 'video') {
+      final v = _video;
+      if (v == null || !v.value.isInitialized) {
+        return const Center(child: CircularProgressIndicator(color: HC.cyan));
+      }
+      return Center(child: AspectRatio(aspectRatio: v.value.aspectRatio, child: VideoPlayer(v)));
+    }
+    return Image.network(
+      StoryRepo.url(story['media_path'] as String),
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image, color: HC.dim, size: 48)),
+      loadingBuilder: (c, child, p) => p == null ? child : const Center(child: CircularProgressIndicator(color: HC.cyan)),
+    );
   }
 
   @override
@@ -140,18 +204,10 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
             _next();
           }
         },
-        onLongPressStart: (_) => _c.stop(),
-        onLongPressEnd: (_) => _c.forward(),
+        onLongPressStart: (_) => _pause(),
+        onLongPressEnd: (_) => _resume(),
         child: Stack(children: [
-          Positioned.fill(
-            child: Image.network(
-              StoryRepo.url(story['media_path'] as String),
-              fit: BoxFit.contain,
-              errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image, color: HC.dim, size: 48)),
-              loadingBuilder: (c, child, p) =>
-                  p == null ? child : const Center(child: CircularProgressIndicator(color: HC.cyan)),
-            ),
-          ),
+          Positioned.fill(child: _media(story)),
           SafeArea(
             child: Column(children: [
               Padding(
@@ -176,7 +232,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
               ),
               ListTile(
                 leading: Avatar(url: _g.user['avatar_url'] as String?, name: _g.user['display_name'] as String, radius: 18),
-                title: Text(mine ? t(context, 'yourStory') : (_g.user['display_name'] as String),
+                title: Text(mine ? t(context, 'yourStory') : Nick.of(_g.user),
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                 subtitle: Text(DateFormat.jm().format(created), style: const TextStyle(color: Colors.white70)),
                 trailing: mine

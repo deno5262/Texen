@@ -31,7 +31,7 @@ Future<void> _initLocal() async {
         _channelId,
         'Messages',
         description: 'New message notifications',
-        importance: Importance.high,
+        importance: Importance.max,
       ));
 }
 
@@ -67,8 +67,9 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
         _channelId,
         'Messages',
         channelDescription: 'New message notifications',
-        importance: Importance.high,
-        priority: Priority.high,
+        importance: Importance.max,
+        priority: Priority.max,
+        ticker: title,
         icon: 'ic_stat',
         visibility: NotificationVisibility.public,
         category: AndroidNotificationCategory.message,
@@ -96,7 +97,12 @@ Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
 /// Firebase is used only for push delivery. Failures never break the app.
 class PushService {
   static bool _ready = false;
+  static bool _localOk = false;
+  static bool _tokenSaved = false;
+  static bool _listening = false;
   static String? _token;
+  static String _permission = 'unknown';
+  static String? lastError;
 
   /// Set by the open chat screen so we do not notify about the chat you are looking at.
   static String? activeConversationId;
@@ -105,31 +111,63 @@ class PushService {
     try {
       await Firebase.initializeApp(options: TextGenFirebase.options);
       FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
-      await _initLocal();
-      FirebaseMessaging.onMessage.listen((m) {
-        if (m.data['conversation_id'] != activeConversationId) _showFromData(m.data);
-        Supabase.instance.client.rpc('mark_delivered').catchError((_) => null);
-      });
       _ready = true;
-    } catch (_) {}
+    } catch (e) {
+      lastError = 'firebase: $e';
+    }
+    try {
+      await _initLocal();
+      _localOk = true;
+    } catch (e) {
+      lastError = 'local: $e';
+    }
+    if (_ready) {
+      try {
+        FirebaseMessaging.onMessage.listen((m) {
+          if (m.data['conversation_id'] != activeConversationId) _showFromData(m.data);
+          Supabase.instance.client.rpc('mark_delivered').catchError((_) => null);
+        });
+      } catch (e) {
+        lastError = 'listen: $e';
+      }
+    }
   }
 
-  /// Call after login: asks permission and saves this phone's token.
+  /// Call after login (and on every app start): asks permission and saves this phone's token.
   static Future<void> registerForUser() async {
+    if (_localOk) {
+      try {
+        await _local
+            .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+            ?.requestNotificationsPermission();
+      } catch (e) {
+        lastError = 'permission(local): $e';
+      }
+    }
     if (!_ready) return;
     try {
       final fm = FirebaseMessaging.instance;
-      await fm.requestPermission();
-      _token = await fm.getToken();
+      final st = await fm.requestPermission(alert: true, badge: true, sound: true);
+      _permission = st.authorizationStatus.name;
+    } catch (e) {
+      lastError = 'permission: $e';
+    }
+    try {
+      _token = await FirebaseMessaging.instance.getToken();
       if (_token != null) await _save(_token!);
-      fm.onTokenRefresh.listen(_save);
-    } catch (_) {}
+      if (!_listening) {
+        _listening = true;
+        FirebaseMessaging.instance.onTokenRefresh.listen((t) => _save(t).catchError((_) {}));
+      }
+    } catch (e) {
+      lastError = 'token: $e';
+    }
   }
 
   /// Opens the chat when the user taps a notification.
   static Future<void> listenOpen(void Function(String conversationId) onOpen) async {
-    if (!_ready) return;
     _tapHandler = onOpen;
+    if (!_localOk) return;
     try {
       final launch = await _local.getNotificationAppLaunchDetails();
       final id = launch?.notificationResponse?.payload;
@@ -142,6 +180,35 @@ class PushService {
   static Future<void> _save(String token) async {
     _token = token;
     await Supabase.instance.client.rpc('register_device_token_v2', params: {'t': token, 'ver': 2});
+    _tokenSaved = true;
+  }
+
+  /// Human-readable status for the "Notification check" screen.
+  static Future<List<String>> diagnose() async {
+    final out = <String>[];
+    out.add('Firebase: ${_ready ? 'OK' : 'FAILED'}');
+    out.add('Local notifications: ${_localOk ? 'OK' : 'FAILED'}');
+    out.add('Permission: $_permission');
+    try {
+      final on = await _local
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+          ?.areNotificationsEnabled();
+      out.add('Android notifications enabled: ${on ?? 'unknown'}');
+    } catch (_) {}
+    out.add('Phone token: ${_token == null ? 'none' : 'yes'}');
+    out.add('Saved on server: ${_tokenSaved ? 'yes' : 'no'}');
+    if (lastError != null) out.add('Last error: $lastError');
+    return out;
+  }
+
+  /// Shows a local test notification (no server involved).
+  static Future<void> test() async {
+    await _showFromData({
+      'conversation_id': '',
+      'title': 'TextGen',
+      'body': 'Test notification',
+      'avatar': '',
+    });
   }
 
   /// Call before logout so the old account stops getting this phone's notifications.
@@ -149,6 +216,7 @@ class PushService {
     try {
       if (_token != null) {
         await Supabase.instance.client.from('device_tokens').delete().eq('token', _token!);
+        _tokenSaved = false;
       }
     } catch (_) {}
   }

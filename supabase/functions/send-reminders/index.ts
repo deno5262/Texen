@@ -46,6 +46,14 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    // stories live 24 hours: delete expired rows and their files to save storage
+    const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const { data: old } = await admin.from("stories").select("id,media_path").lt("created_at", cutoff).limit(200);
+    if (old?.length) {
+      await admin.storage.from("stories").remove(old.map((o) => o.media_path));
+      await admin.from("stories").delete().in("id", old.map((o) => o.id));
+    }
+
     const { data: due } = await admin.from("reminders").select("*")
       .eq("sent", false).lte("remind_at", new Date().toISOString()).limit(100);
     if (!due?.length) return new Response("none", { headers: cors });

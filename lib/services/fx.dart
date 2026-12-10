@@ -31,7 +31,7 @@ class Fx {
     } catch (_) {}
     for (final f in _files) {
       final list = <AudioPlayer>[];
-      final n = (f == 'key.wav' || f == 'back.wav') ? 3 : 1;
+      final n = (f == 'key.wav' || f == 'back.wav') ? 8 : 1;
       for (var i = 0; i < n; i++) {
         try {
           final pl = AudioPlayer();
@@ -65,17 +65,33 @@ class Fx {
     (await SharedPreferences.getInstance()).setBool('fx_type_haptic', v);
   }
 
+  static final Map<AudioPlayer, int> _lastUse = {};
+
   static void _play(String file, double volume) {
     final pool = _pools[file];
     if (pool == null || pool.isEmpty) return;
     final i = (_next[file] ?? 0);
     _next[file] = i + 1;
     final p = pool[i % pool.length];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _lastUse[p] ?? 0;
+    _lastUse[p] = now;
     try {
       p.setVolume(volume);
-      p.stop();
+      // a player is reused only after 7 other key presses, so it has normally finished; rewind it only if it was used a while ago
+      if (now - last > 250) p.stop();
       p.resume();
     } catch (_) {}
+  }
+
+  static int _lastKeyMs = 0;
+
+  /// Ignores a second call that arrives within a few ms (some keyboards report one key press twice).
+  static bool _dup() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastKeyMs < 25) return true;
+    _lastKeyMs = now;
+    return false;
   }
 
   // ms decides the strength: short = light tick, long = firm
@@ -91,12 +107,14 @@ class Fx {
 
   /// Every character typed.
   static void key() {
+    if (_dup()) return;
     if (typeHaptic) _vib(12, 90);
     if (typeSound) _play('key.wav', 0.55);
   }
 
   /// Every character deleted.
   static void back() {
+    if (_dup()) return;
     if (typeHaptic) _vib(10, 70);
     if (typeSound) _play('back.wav', 0.45);
   }
