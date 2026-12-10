@@ -64,12 +64,23 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
   final conv = (d['conversation_id'] as String?) ?? '';
   final title = (d['title'] as String?) ?? 'TextGen';
   final body = (d['body'] as String?) ?? '';
-  ByteArrayAndroidBitmap? large;
+  final senderName = (d['sender'] as String?) ?? title;
+  final text = (d['text'] as String?) ?? body;
+  final isGroup = d['is_group'] == '1' || d['is_group'] == 'true';
+  AndroidIcon? icon;
   final avatar = d['avatar'] as String?;
   if (avatar != null && avatar.isNotEmpty) {
     final bytes = await _download(avatar);
-    if (bytes != null) large = ByteArrayAndroidBitmap(bytes);
+    if (bytes != null) icon = ByteArrayAndroidIcon(bytes);
   }
+  // MessagingStyle puts the sender's picture on the LEFT, like Messenger / WhatsApp
+  final person = Person(name: senderName, key: 'u_$senderName', important: true, icon: icon);
+  final style = MessagingStyleInformation(
+    const Person(name: 'Me'),
+    conversationTitle: isGroup ? title : null,
+    groupConversation: isGroup,
+    messages: [Message(text, DateTime.now(), person)],
+  );
   await _local.show(
     conv.hashCode & 0x7fffffff,
     title,
@@ -85,9 +96,8 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
         icon: _icon,
         visibility: NotificationVisibility.public,
         category: AndroidNotificationCategory.message,
-        largeIcon: large,
         color: const Color(0xFF4DD0FF),
-        styleInformation: BigTextStyleInformation(body),
+        styleInformation: style,
       ),
     ),
     payload: conv,

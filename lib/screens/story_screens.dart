@@ -41,7 +41,7 @@ class StoryRepo {
 
   static String url(String path) => _db.storage.from('stories').getPublicUrl(path);
 
-  static Future<bool> add(ImageSource source, {bool video = false}) async {
+  static Future<bool> add(ImageSource source, {bool video = false, int durationS = 5}) async {
     try {
       final picker = ImagePicker();
       final XFile? x = video
@@ -52,7 +52,7 @@ class StoryRepo {
       final me = _db.auth.currentUser!.id;
       final path = '$me/${DateTime.now().microsecondsSinceEpoch}.${video ? 'mp4' : 'jpg'}';
       await Media.upload('stories', path, bytes, video ? 'video/mp4' : (x.mimeType ?? 'image/jpeg'));
-      await _db.from('stories').insert({'user_id': me, 'media_path': path, 'media_type': video ? 'video' : 'image'});
+      await _db.from('stories').insert({'user_id': me, 'media_path': path, 'media_type': video ? 'video' : 'image', 'duration_s': durationS});
       return true;
     } catch (_) {
       return false;
@@ -120,7 +120,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
         }
       }
     } else {
-      _c.duration = const Duration(seconds: 5);
+      _c.duration = Duration(seconds: (story['duration_s'] as num?)?.toInt() ?? 5);
       if (mounted) setState(() {});
       _c.forward(from: 0);
     }

@@ -200,7 +200,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     if (pick == null) return;
-    final ok = await StoryRepo.add(pick[0] as ImageSource, video: pick[1] as bool);
+    var seconds = 5;
+    if (pick[1] == false) {
+      final d = await showModalBottomSheet<int>(
+        context: context,
+        backgroundColor: HC.panel,
+        builder: (ctx) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(t(context, 'storyDuration'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
+            for (final n in [5, 15, 30])
+              ListTile(
+                leading: const Icon(Icons.timer_outlined, color: HC.cyan),
+                title: Text('$n ${t(context, 'secondsShort')}'),
+                onTap: () => Navigator.pop(ctx, n),
+              ),
+          ]),
+        ),
+      );
+      if (d == null) return;
+      seconds = d;
+    }
+    final ok = await StoryRepo.add(pick[0] as ImageSource, video: pick[1] as bool, durationS: seconds);
     if (!mounted) return;
     if (ok) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyPosted'))));

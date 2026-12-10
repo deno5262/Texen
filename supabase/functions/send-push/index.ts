@@ -91,11 +91,12 @@ Deno.serve(async (req) => {
     for (const { token, user_id, v } of tokens) {
       const m = mode.get(user_id) ?? "full";
       let t = title, b = body.slice(0, 200), avatar = sender?.avatar_url ?? "";
-      if (m === "name") b = "•••";
-      if (m === "hidden") { t = "TextGen"; b = "New message"; avatar = ""; }
+      let sname = senderName, tx = String(text ?? "").slice(0, 200);
+      if (m === "name") { b = "•••"; tx = "•••"; }
+      if (m === "hidden") { t = "TextGen"; b = "New message"; tx = "New message"; sname = "TextGen"; avatar = ""; }
       const message: Record<string, unknown> = {
         token,
-        data: { conversation_id: msg.conversation_id, title: t, body: b, avatar },
+        data: { conversation_id: msg.conversation_id, title: t, body: b, avatar, sender: sname, text: tx, is_group: conv?.is_group ? "1" : "0" },
         android: { priority: "HIGH" },
       };
       // old app versions (v1) cannot build a notification from data, so let the system show it

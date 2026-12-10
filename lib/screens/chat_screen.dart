@@ -16,6 +16,7 @@ import '../services/chat_list_repo.dart';
 import '../services/media_service.dart';
 import '../services/push_service.dart';
 import '../services/presence_service.dart';
+import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
 import 'profile_screens.dart';
 
@@ -406,7 +407,41 @@ class _ChatScreenState extends State<ChatScreen> {
     await _insert({'kind': 'text', 'body': text, if (reply != null) 'reply_to': reply['id']});
   }
 
-  Future<void> _sendLike() => _insert({'kind': 'text', 'body': '👍'});
+  Future<void> _sendEmoji(String emoji, double scale) =>
+      _insert({'kind': 'text', 'body': emoji, if (scale > 1.05) 'scale': scale});
+
+  static const _trayEmojis = [
+    '😀', '😂', '🥰', '😍', '😘', '😎', '🤔', '😮', '😢', '😭', '😡', '🥳',
+    '👍', '👏', '🙏', '💪', '❤️', '🔥', '🎉', '💯', '👀', '😴', '🤣', '😅',
+  ];
+
+  void _emojiTray() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(t(context, 'emojiHold'), style: const TextStyle(color: HC.dim, fontSize: 12)),
+            const SizedBox(height: 10),
+            Wrap(spacing: 10, runSpacing: 10, alignment: WrapAlignment.center, children: [
+              for (final e in _trayEmojis)
+                GrowEmojiButton(
+                  emoji: e,
+                  baseSize: 44,
+                  onSend: (sc) {
+                    Navigator.pop(ctx);
+                    _sendEmoji(e, sc);
+                  },
+                  child: Padding(padding: const EdgeInsets.all(4), child: Text(e, style: const TextStyle(fontSize: 30))),
+                ),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
 
   Future<void> _sendImage() async {
     try {
@@ -1185,14 +1220,25 @@ class _ChatScreenState extends State<ChatScreen> {
     ]);
   }
 
+  bool _isEmojiOnly(String b) {
+    final s = b.trim();
+    return s.isNotEmpty &&
+        s.runes.length <= 8 &&
+        s.runes.any((r) => r > 0x2100) &&
+        !RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(s);
+  }
+
   Widget _bubbleBox(Map<String, dynamic> m, bool mine, {bool preview = false, bool prevSame = false, bool nextSame = false}) {
     final deleted = m['deleted_at'] != null;
     final fg = mine ? HC.onCyan : HC.text;
     final maxW = MediaQuery.of(context).size.width * 0.72;
 
     // big thumbs-up like: no bubble
-    if (!deleted && m['kind'] == 'text' && (m['body'] as String) == '👍') {
-      return const Padding(padding: EdgeInsets.symmetric(vertical: 2), child: Text('👍', style: TextStyle(fontSize: 52)));
+    if (!deleted && m['kind'] == 'text' && _isEmojiOnly(m['body'] as String)) {
+      final body = m['body'] as String;
+      final sc = ((m['scale'] as num?)?.toDouble() ?? 1.0).clamp(1.0, 4.0);
+      final base = body.runes.length <= 3 ? 48.0 : 30.0;
+      return Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text(body, style: TextStyle(fontSize: base * sc)));
     }
 
     Widget content;
@@ -1451,6 +1497,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (!hasText) ...[
             IconButton(icon: const Icon(Icons.image_outlined, color: HC.cyan), onPressed: _sendImage),
             IconButton(icon: const Icon(Icons.mic_none, color: HC.cyan), onPressed: _startRecording),
+            IconButton(icon: const Icon(Icons.emoji_emotions_outlined, color: HC.cyan), onPressed: _emojiTray),
           ],
           Expanded(
             child: HudField(
@@ -1466,7 +1513,14 @@ class _ChatScreenState extends State<ChatScreen> {
           if (hasText)
             IconButton(icon: const Icon(Icons.send_rounded, color: HC.cyan), onPressed: _sendText)
           else
-            IconButton(icon: const Icon(Icons.thumb_up_alt, color: HC.cyan), onPressed: _sendLike),
+            GrowEmojiButton(
+              emoji: '👍',
+              onSend: (sc) => _sendEmoji('👍', sc),
+              child: const Padding(
+                padding: EdgeInsets.all(12),
+                child: Icon(Icons.thumb_up_alt, color: HC.cyan),
+              ),
+            ),
         ]),
       ),
     ]);

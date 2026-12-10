@@ -12,7 +12,7 @@ class Fx {
 
   static final Map<String, AudioPool> _pools = {};
 
-  static const _files = ['key.wav', 'back.wav', 'send.wav', 'recv.wav'];
+  static const _files = ['key.wav', 'back.wav', 'send.wav', 'recv.wav', 'pop.wav'];
 
   static Future<void> init() async {
     try {
@@ -115,5 +115,11 @@ class Fx {
   static void receive() {
     if (haptic) _vib(18, 100);
     if (sound) _play('recv.wav', 0.7);
+  }
+
+  /// Balloon burst (hold-to-grow emoji went too far).
+  static void pop() {
+    HapticFeedback.heavyImpact();
+    _play('pop.wav', 0.9);
   }
 }
