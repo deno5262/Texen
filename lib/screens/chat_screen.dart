@@ -1236,7 +1236,7 @@ class _ChatScreenState extends State<ChatScreen> {
     // big thumbs-up like: no bubble
     if (!deleted && m['kind'] == 'text' && _isEmojiOnly(m['body'] as String)) {
       final body = m['body'] as String;
-      final sc = ((m['scale'] as num?)?.toDouble() ?? 1.0).clamp(1.0, 4.0);
+      final double sc = ((m['scale'] as num?)?.toDouble() ?? 1.0).clamp(1.0, 4.0).toDouble();
       final base = body.runes.length <= 3 ? 48.0 : 30.0;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text(body, style: TextStyle(fontSize: base * sc)));
     }

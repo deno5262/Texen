@@ -81,10 +81,10 @@ class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderSt
             final size = base * sc;
             final b = _burst.value;
             final bScale = 1 + b * 0.9;
-            final opacity = _bursted ? (1 - b).clamp(0.0, 1.0) : 1.0;
+            final double opacity = _bursted ? (1 - b).clamp(0.0, 1.0).toDouble() : 1.0;
             var left = _center.dx - size / 2;
-            left = left.clamp(4.0, screen.width - size - 4);
-            final top = (_center.dy + 24 - size * 1.25).clamp(24.0, screen.height);
+            left = left.clamp(4.0, (screen.width - size - 4).clamp(4.0, 10000.0)).toDouble();
+            final top = (_center.dy + 24 - size * 1.25).clamp(24.0, screen.height).toDouble();
             return Stack(children: [
               Positioned(
                 left: left,
