@@ -17,6 +17,7 @@ import '../services/media_service.dart';
 import '../services/push_service.dart';
 import '../services/presence_service.dart';
 import '../widgets/hud.dart';
+import 'profile_screens.dart';
 
 final _db = Supabase.instance.client;
 
@@ -254,6 +255,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _markRead() async {
+    ChatListRepo.markDelivered();
     final now = DateTime.now().toUtc().toIso8601String();
     try {
       await _db
@@ -616,9 +618,7 @@ class _ChatScreenState extends State<ChatScreen> {
               child: ListView(shrinkWrap: true, children: [
                 for (final c in chats)
                   ListTile(
-                    leading: c.info.isGroup
-                        ? const CircleAvatar(backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
-                        : Avatar(url: c.info.avatar(_me), name: c.info.title(_me)),
+                    leading: Avatar(url: c.info.avatar(_me), name: c.info.title(_me), group: c.info.isGroup),
                     title: Text(c.info.title(_me)),
                     onTap: () => Navigator.pop(ctx, c),
                   ),
@@ -898,13 +898,52 @@ class _ChatScreenState extends State<ChatScreen> {
             padding: const EdgeInsets.all(16),
             child: Text(_info.title(_me), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           ),
+          if (_info.isGroup) ...[
+            ListTile(
+              leading: const Icon(Icons.edit_outlined, color: HC.cyan),
+              title: Text(t(context, 'renameGroup')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final v = await promptText(context,
+                    title: t(context, 'renameGroup'), initial: _info.groupTitle ?? '', hint: t(context, 'groupName'), maxLength: 50);
+                if (v == null || v.isEmpty) return;
+                try {
+                  await _db.rpc('update_group', params: {'cid': _info.id, 'new_title': v});
+                  if (mounted) setState(() => _info.groupTitle = v);
+                } catch (_) {
+                  _snack('failed');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined, color: HC.cyan),
+              title: Text(t(context, 'changeGroupPhoto')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                try {
+                  final url = await pickAndUploadImage('group-${_info.id}', maxWidth: 512);
+                  if (url == null) return;
+                  await _db.rpc('update_group', params: {'cid': _info.id, 'new_photo': url});
+                  if (mounted) setState(() => _info.photoUrl = url);
+                } catch (_) {
+                  _snack('failed');
+                }
+              },
+            ),
+          ],
           for (final p in _info.members)
             ListTile(
+              onTap: p['id'] == _me
+                  ? null
+                  : () {
+                      Navigator.pop(ctx);
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(userId: p['id'] as String)));
+                    },
               leading: Avatar(
                   url: p['avatar_url'] as String?,
                   name: p['display_name'] as String,
                   online: PresenceService.instance.isOnline(p['id'] as String)),
-              title: Text(p['display_name'] as String),
+              title: Text(Nick.of(p)),
             ),
           if (_info.isGroup)
             ListTile(
@@ -979,14 +1018,21 @@ class _ChatScreenState extends State<ChatScreen> {
         elevation: 0,
         titleSpacing: 0,
         title: GestureDetector(
-          onTap: _showInfo,
+          onTap: () {
+            final other = _info.other(_me)?['id'] as String?;
+            if (!_info.isGroup && other != null) {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(userId: other)))
+                  .then((_) => setState(() {}));
+            } else {
+              _showInfo();
+            }
+          },
           child: Row(children: [
-            _info.isGroup
-                ? const CircleAvatar(backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
-                : Avatar(
-                    url: _info.avatar(_me),
-                    name: title,
-                    online: PresenceService.instance.isOnline(_info.other(_me)?['id'] as String? ?? '')),
+            Avatar(
+                url: _info.avatar(_me),
+                name: title,
+                group: _info.isGroup,
+                online: !_info.isGroup && PresenceService.instance.isOnline(_info.other(_me)?['id'] as String? ?? '')),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1109,7 +1155,7 @@ class _ChatScreenState extends State<ChatScreen> {
     Widget? quote;
     if (m['reply_to'] != null && !deleted) {
       final orig = _messages.where((x) => x['id'] == m['reply_to']).firstOrNull;
-      final who = orig == null ? '' : ((_info.member(orig['sender_id'] as String)?['display_name'] as String?) ?? '');
+      final who = orig == null ? '' : Nick.of(_info.member(orig['sender_id'] as String));
       quote = Container(
         margin: const EdgeInsets.only(bottom: 6),
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
@@ -1165,7 +1211,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final deleted = m['deleted_at'] != null;
     final group = _info.isGroup;
     final sender = _info.member(m['sender_id'] as String);
-    final senderName = (sender?['display_name'] as String?) ?? '';
+    final senderName = Nick.of(sender);
     // list is newest-first: i+1 is older, i-1 is newer
     final prevSame = i + 1 < vis.length && vis[i + 1]['sender_id'] == m['sender_id'];
     final nextSame = i - 1 >= 0 && vis[i - 1]['sender_id'] == m['sender_id'];
@@ -1199,10 +1245,12 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
         ]);
       } else if (isLastMine || selected) {
+        final delivered = m['delivered_at'] != null;
         footer = Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.check_circle_outline, size: 13, color: HC.dim.withOpacity(0.9)),
+          Icon(delivered ? Icons.check_circle : Icons.check_circle_outline,
+              size: 13, color: delivered ? HC.cyan : HC.dim.withOpacity(0.9)),
           const SizedBox(width: 4),
-          Text(t(context, 'sent'), style: const TextStyle(color: HC.dim, fontSize: 11)),
+          Text(t(context, delivered ? 'delivered' : 'sent'), style: const TextStyle(color: HC.dim, fontSize: 11)),
         ]);
       }
     }
@@ -1333,7 +1381,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (_replyTo != null)
         _banner(
           Icons.reply,
-          '${t(context, 'replyingTo')} ${_replyTo!['sender_id'] == _me ? t(context, 'you') : ((_info.member(_replyTo!['sender_id'] as String)?['display_name'] as String?) ?? '')}',
+          '${t(context, 'replyingTo')} ${_replyTo!['sender_id'] == _me ? t(context, 'you') : Nick.of(_info.member(_replyTo!['sender_id'] as String))}',
           _previewText(_replyTo!),
           () => setState(() => _replyTo = null),
         ),

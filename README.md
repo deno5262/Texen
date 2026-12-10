@@ -2,6 +2,11 @@
 
 Messenger-style chat app: Flutter + Supabase (auth, database, realtime, storage) + Firebase (push only).
 
+## Features (v0.5)
+- Typing click + vibration preloaded (in sync), separate typing/app sound and vibration switches
+- Sent / Delivered / Seen states, lock-screen notification privacy (full / name only / hidden)
+- Profile: photo, banner, bio, 24h note, nicknames, group rename + photo
+
 ## Features (v0.4)
 - Messenger-style home: stories row, search, tabs (Chats / People / Menu), long-press chat options (pin, archive, mute, group, unread, restrict, block, delete)
 - Content-sized bubbles, tap a message for date/seen, seen avatars, long-press overlay with reactions, Reply/Copy/Delete/More (reminder, pin, forward)

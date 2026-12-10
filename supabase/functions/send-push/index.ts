@@ -70,7 +70,7 @@ Deno.serve(async (req) => {
     recipientIds = recipientIds.filter((id) => !muted.has(id) && !silenced.has(id));
     if (!recipientIds.length) return new Response("all muted", { headers: cors });
 
-    const { data: tokens } = await admin.from("device_tokens").select("token").in("user_id", recipientIds);
+    const { data: tokens } = await admin.from("device_tokens").select("token,user_id,v").in("user_id", recipientIds);
     if (!tokens?.length) return new Response("no tokens", { headers: cors });
 
     const { data: sender } = await admin.from("profiles").select("display_name,avatar_url").eq("id", msg.sender_id).single();
@@ -80,27 +80,30 @@ Deno.serve(async (req) => {
     const text = msg.deleted_at ? "" : msg.kind === "image" ? "📷 Photo" : msg.kind === "voice" ? "🎤 Voice message" : msg.body;
     const body = conv?.is_group ? `${senderName}: ${text}` : text;
 
+    const { data: pv } = await admin.from("profiles").select("id,notif_preview").in("id", recipientIds);
+    const mode = new Map((pv ?? []).map((p) => [p.id, p.notif_preview as string]));
+
     const saRaw = Deno.env.get("FCM_SERVICE_ACCOUNT");
     if (!saRaw) return new Response("FCM_SERVICE_ACCOUNT secret missing", { status: 500, headers: cors });
     const sa = JSON.parse(saRaw);
     const access = await fcmAccessToken(sa);
 
-    for (const { token } of tokens) {
+    for (const { token, user_id, v } of tokens) {
+      const m = mode.get(user_id) ?? "full";
+      let t = title, b = body.slice(0, 200), avatar = sender?.avatar_url ?? "";
+      if (m === "name") b = "•••";
+      if (m === "hidden") { t = "TextGen"; b = "New message"; avatar = ""; }
+      const message: Record<string, unknown> = {
+        token,
+        data: { conversation_id: msg.conversation_id, title: t, body: b, avatar },
+        android: { priority: "HIGH" },
+      };
+      // old app versions (v1) cannot build a notification from data, so let the system show it
+      if ((v ?? 1) < 2) message.notification = { title: t, body: b };
       const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
         method: "POST",
         headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: {
-            token,
-            data: {
-              conversation_id: msg.conversation_id,
-              title,
-              body: body.slice(0, 200),
-              avatar: sender?.avatar_url ?? "",
-            },
-            android: { priority: "HIGH" },
-          },
-        }),
+        body: JSON.stringify({ message }),
       });
       if (r.status === 404) await admin.from("device_tokens").delete().eq("token", token); // dead token
     }

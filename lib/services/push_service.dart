@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../config.dart';
+
 import '../firebase_options.dart';
 
 final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
@@ -68,6 +70,8 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
         importance: Importance.high,
         priority: Priority.high,
         icon: 'ic_stat',
+        visibility: NotificationVisibility.public,
+        category: AndroidNotificationCategory.message,
         largeIcon: large,
         color: const Color(0xFF4DD0FF),
         styleInformation: BigTextStyleInformation(body),
@@ -82,6 +86,11 @@ Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: TextGenFirebase.options);
   await _initLocal();
   await _showFromData(message.data);
+  // tell the sender this phone received the message ("delivered"), even with the app closed
+  try {
+    await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
+    await Supabase.instance.client.rpc('mark_delivered');
+  } catch (_) {}
 }
 
 /// Firebase is used only for push delivery. Failures never break the app.
@@ -99,6 +108,7 @@ class PushService {
       await _initLocal();
       FirebaseMessaging.onMessage.listen((m) {
         if (m.data['conversation_id'] != activeConversationId) _showFromData(m.data);
+        Supabase.instance.client.rpc('mark_delivered').catchError((_) => null);
       });
       _ready = true;
     } catch (_) {}
@@ -131,7 +141,7 @@ class PushService {
 
   static Future<void> _save(String token) async {
     _token = token;
-    await Supabase.instance.client.rpc('register_device_token', params: {'t': token});
+    await Supabase.instance.client.rpc('register_device_token_v2', params: {'t': token, 'ver': 2});
   }
 
   /// Call before logout so the old account stops getting this phone's notifications.

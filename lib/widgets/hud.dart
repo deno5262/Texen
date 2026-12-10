@@ -237,7 +237,8 @@ class Avatar extends StatelessWidget {
   final String name;
   final double radius;
   final bool online;
-  const Avatar({super.key, this.url, required this.name, this.radius = 24, this.online = false});
+  final bool group;
+  const Avatar({super.key, this.url, required this.name, this.radius = 24, this.online = false, this.group = false});
 
   @override
   Widget build(BuildContext context) {
@@ -246,7 +247,9 @@ class Avatar extends StatelessWidget {
       radius: radius,
       backgroundColor: HC.border,
       foregroundImage: (url != null && url!.isNotEmpty) ? NetworkImage(url!) : null,
-      child: Text(initial, style: TextStyle(color: HC.cyan, fontWeight: FontWeight.bold, fontSize: radius * 0.8)),
+      child: group
+          ? Icon(Icons.groups, color: HC.cyan, size: radius * 1.0)
+          : Text(initial, style: TextStyle(color: HC.cyan, fontWeight: FontWeight.bold, fontSize: radius * 0.8)),
     );
     if (!online) return circle;
     return Stack(children: [

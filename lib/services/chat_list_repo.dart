@@ -73,6 +73,7 @@ class ChatListRepo {
             id: c['id'] as String,
             isGroup: c['is_group'] == true,
             groupTitle: c['title'] as String?,
+            photoUrl: c['photo_url'] as String?,
             members: membersBy[c['id']] ?? [],
           ),
           lastBy[c['id']],
@@ -86,6 +87,17 @@ class ChatListRepo {
       return ((b.last?['created_at'] ?? '') as String).compareTo((a.last?['created_at'] ?? '') as String);
     });
     return list;
+  }
+
+  static DateTime _lastDelivered = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Tells the server this phone has received everything addressed to me ("delivered").
+  static Future<void> markDelivered() async {
+    if (DateTime.now().difference(_lastDelivered).inSeconds < 2) return;
+    _lastDelivered = DateTime.now();
+    try {
+      await _db.rpc('mark_delivered');
+    } catch (_) {}
   }
 
   static Future<void> setPref(String convId, Map<String, dynamic> fields) async {

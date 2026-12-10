@@ -12,6 +12,7 @@ import '../widgets/hud.dart';
 import 'chat_screen.dart';
 import 'new_group_screen.dart';
 import 'settings_screen.dart';
+import 'profile_screens.dart';
 import 'story_screens.dart';
 
 final _db = Supabase.instance.client;
@@ -22,7 +23,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tab = 0;
   List<ChatPreview> _chats = [];
   List<StoryGroup> _stories = [];
@@ -38,6 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
     _loadExtras();
     PresenceService.instance.addListener(_onPresence);
@@ -52,6 +54,8 @@ class _HomeScreenState extends State<HomeScreen> {
             callback: (_) => _load())
         .onPostgresChanges(
             event: PostgresChangeEvent.all, schema: 'public', table: 'stories', callback: (_) => _loadExtras())
+        .onPostgresChanges(
+            event: PostgresChangeEvent.update, schema: 'public', table: 'profiles', callback: (_) => _loadExtras())
         .subscribe();
   }
 
@@ -60,7 +64,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _load();
+      _loadExtras();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     PresenceService.instance.removeListener(_onPresence);
     if (_ch != null) _db.removeChannel(_ch!);
     _searchCtl.dispose();
@@ -68,6 +81,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _load() async {
+    ChatListRepo.markDelivered();
     try {
       final list = await ChatListRepo.load();
       if (mounted) setState(() { _chats = list; _loading = false; });
@@ -78,6 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadExtras() async {
     try {
+      await Nick.load();
       final st = await StoryRepo.load();
       final bl = await ChatListRepo.myBlocks();
       final me = await _db.from('profiles').select().eq('id', _me).single();
@@ -108,7 +123,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (m['sender_id'] == _me) return '${t(context, 'you')}: $body';
     if (c.info.isGroup) {
-      final n = c.info.member(m['sender_id'] as String)?['display_name'] ?? '';
+      final n = Nick.of(c.info.member(m['sender_id'] as String));
       return '$n: $body';
     }
     return body;
@@ -214,9 +229,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
               child: Row(children: [
-                c.info.isGroup
-                    ? const CircleAvatar(radius: 22, backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
-                    : Avatar(url: c.info.avatar(_me), name: name, radius: 22),
+                Avatar(url: c.info.avatar(_me), name: name, radius: 22, group: c.info.isGroup),
                 const SizedBox(width: 12),
                 Expanded(child: Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
               ]),
@@ -441,7 +454,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       for (final p in peopleMatches)
                         ListTile(
                           leading: Avatar(url: p['avatar_url'] as String?, name: p['display_name'] as String, radius: 26),
-                          title: Text(p['display_name'] as String),
+                          title: Text(Nick.of(p)),
                           onTap: () => _openUser(p),
                         ),
                     ],
@@ -484,6 +497,22 @@ class _HomeScreenState extends State<HomeScreen> {
               child: const Icon(Icons.add, color: HC.cyan, size: 30),
             ),
           ),
+          // my note
+          _storyItem(
+            label: t(context, 'yourNote'),
+            onTap: () async {
+              final cur = _meProfile != null && noteActive(_meProfile!) ? _meProfile!['note'] as String? : null;
+              if (await editMyNote(context, current: cur)) _loadExtras();
+            },
+            child: _noteAvatar(_meProfile, mine: true),
+          ),
+          for (final u in _people)
+            if (noteActive(u))
+              _storyItem(
+                label: Nick.of(u),
+                onTap: () => _openUser(u),
+                child: _noteAvatar(u),
+              ),
           for (var i = 0; i < _stories.length; i++)
             if (_stories[i].userId != _me)
               _storyItem(
@@ -503,7 +532,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
           for (final u in active)
-            if (!_stories.any((g) => g.userId == u['id']))
+            if (!_stories.any((g) => g.userId == u['id']) && !noteActive(_people.firstWhere((x) => x['id'] == u['id'], orElse: () => <String, dynamic>{})))
               _storyItem(
                 label: u['display_name'] as String,
                 onTap: () => _openUser(u),
@@ -512,6 +541,33 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
+  }
+
+  Widget _noteAvatar(Map<String, dynamic>? p, {bool mine = false}) {
+    final has = p != null && noteActive(p);
+    return Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+      Avatar(
+          url: p?['avatar_url'] as String?,
+          name: (p?['display_name'] as String?) ?? '?',
+          radius: 27,
+          online: !mine && p != null && PresenceService.instance.isOnline(p['id'] as String)),
+      Positioned(
+        top: -6,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 70),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: has ? HC.cyan : HC.panel,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: has ? HC.cyan : HC.border),
+          ),
+          child: Text(has ? p['note'] as String : '+',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10, color: has ? HC.onCyan : HC.cyan, fontWeight: FontWeight.w600)),
+        ),
+      ),
+    ]);
   }
 
   Widget _storyItem({required String label, required VoidCallback onTap, VoidCallback? onLongPress, required Widget child}) {
@@ -539,13 +595,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final seen = lastMine && !c.info.isGroup && c.otherReadAt != null && c.last != null &&
         !c.otherReadAt!.isBefore(DateTime.parse(c.last!['created_at'] as String));
     return ListTile(
-      leading: c.info.isGroup
-          ? const CircleAvatar(radius: 26, backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
-          : Avatar(
-              url: c.info.avatar(_me),
-              name: title,
-              radius: 26,
-              online: PresenceService.instance.isOnline(otherId)),
+      leading: Avatar(
+          url: c.info.avatar(_me),
+          name: title,
+          radius: 26,
+          group: c.info.isGroup,
+          online: !c.info.isGroup && PresenceService.instance.isOnline(otherId)),
       title: Row(children: [
         Flexible(
           child: Text(title,
@@ -601,7 +656,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         name: p['display_name'] as String,
                         radius: 26,
                         online: PresenceService.instance.isOnline(p['id'] as String)),
-                    title: Text(p['display_name'] as String),
+                    title: Text(Nick.of(p)),
                     subtitle: Text(
                         PresenceService.instance.isOnline(p['id'] as String) ? t(context, 'online') : t(context, 'offline'),
                         style: TextStyle(
@@ -666,7 +721,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (p == null) return const SizedBox.shrink();
                 return ListTile(
                   leading: Avatar(url: p['avatar_url'] as String?, name: p['display_name'] as String),
-                  title: Text(p['display_name'] as String),
+                  title: Text(Nick.of(p)),
                   trailing: TextButton(
                     onPressed: () async {
                       await ChatListRepo.setBlock(id, blocked: false);
@@ -727,9 +782,7 @@ class _ArchivedScreenState extends State<ArchivedScreen> {
               : ListView(children: [
                   for (final c in _list)
                     ListTile(
-                      leading: c.info.isGroup
-                          ? const CircleAvatar(radius: 26, backgroundColor: HC.border, child: Icon(Icons.groups, color: HC.cyan))
-                          : Avatar(url: c.info.avatar(_me), name: c.info.title(_me), radius: 26),
+                      leading: Avatar(url: c.info.avatar(_me), name: c.info.title(_me), radius: 26, group: c.info.isGroup),
                       title: Text(c.info.title(_me)),
                       trailing: IconButton(
                         icon: const Icon(Icons.unarchive_outlined, color: HC.cyan),
