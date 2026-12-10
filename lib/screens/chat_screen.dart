@@ -16,6 +16,7 @@ import '../services/chat_list_repo.dart';
 import '../services/media_service.dart';
 import '../services/push_service.dart';
 import '../services/presence_service.dart';
+import '../services/call_service.dart';
 import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
 import 'profile_screens.dart';
@@ -405,6 +406,18 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     await _insert({'kind': 'text', 'body': text, if (reply != null) 'reply_to': reply['id']});
+  }
+
+  void _call(bool video) {
+    final o = _info.other(_me);
+    if (o == null) return;
+    CallService.instance.startCall(
+      peerId: o['id'] as String,
+      peerName: Nick.of(o),
+      peerAvatar: o['avatar_url'] as String?,
+      convId: _info.id,
+      video: video,
+    );
   }
 
   Future<void> _sendEmoji(String emoji, double scale) =>
@@ -1137,7 +1150,13 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ]),
         ),
-        actions: [IconButton(icon: const Icon(Icons.info_outline), onPressed: _showInfo)],
+        actions: [
+          if (!_info.isGroup && _info.other(_me) != null) ...[
+            IconButton(icon: const Icon(Icons.call_outlined), onPressed: () => _call(false)),
+            IconButton(icon: const Icon(Icons.videocam_outlined), onPressed: () => _call(true)),
+          ],
+          IconButton(icon: const Icon(Icons.info_outline), onPressed: _showInfo),
+        ],
       ),
       body: Column(children: [
         if (_pinnedId != null && _pinnedMsg != null)

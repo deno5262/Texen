@@ -9,6 +9,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config.dart';
+import 'bubble_service.dart';
 
 import '../firebase_options.dart';
 
@@ -40,6 +41,14 @@ Future<void> _initLocal() async {
   await _local
       .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
       ?.createNotificationChannel(const AndroidNotificationChannel(
+        'textgen_calls',
+        'Calls',
+        description: 'Incoming calls',
+        importance: Importance.max,
+      ));
+  await _local
+      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      ?.createNotificationChannel(const AndroidNotificationChannel(
         _channelId,
         'Messages',
         description: 'New message notifications',
@@ -60,7 +69,44 @@ Future<Uint8List?> _download(String url) async {
 }
 
 /// Shows a message notification: TextGen logo (small icon) + sender's profile photo (large icon).
+Future<void> _showCall(Map<String, dynamic> d) async {
+  final ts = int.tryParse((d['ts'] as String?) ?? '') ?? 0;
+  if (DateTime.now().millisecondsSinceEpoch - ts > 45000) return; // caller already gave up
+  final id = (d['call_id'] as String?) ?? '';
+  final name = (d['name'] as String?) ?? 'TextGen';
+  final video = d['video'] == '1';
+  final payload = [
+    'call', id, d['from_id'] ?? '', video ? '1' : '0', name, d['avatar'] ?? '', d['conv_id'] ?? '', '$ts'
+  ].join('|');
+  await _local.show(
+    id.hashCode & 0x7fffffff,
+    name,
+    video ? 'Incoming video call' : 'Incoming voice call',
+    NotificationDetails(
+      android: AndroidNotificationDetails(
+        'textgen_calls',
+        'Calls',
+        channelDescription: 'Incoming calls',
+        importance: Importance.max,
+        priority: Priority.max,
+        icon: _icon,
+        category: AndroidNotificationCategory.call,
+        fullScreenIntent: true,
+        ongoing: true,
+        autoCancel: true,
+        timeoutAfter: 45000,
+        visibility: NotificationVisibility.public,
+        color: const Color(0xFF4DD0FF),
+        additionalFlags: Int32List.fromList(<int>[4]), // keep ringing until answered
+      ),
+    ),
+    payload: payload,
+  );
+  await BubbleService.show(name);
+}
+
 Future<void> _showFromData(Map<String, dynamic> d) async {
+  if (d['type'] == 'call') return _showCall(d);
   final conv = (d['conversation_id'] as String?) ?? '';
   final title = (d['title'] as String?) ?? 'TextGen';
   final body = (d['body'] as String?) ?? '';
@@ -109,6 +155,9 @@ Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: TextGenFirebase.options);
   await _initLocal();
   await _showFromData(message.data);
+  if (message.data['type'] != 'call') {
+    await BubbleService.show((message.data['sender'] as String?) ?? (message.data['title'] as String?) ?? '');
+  }
   // tell the sender this phone received the message ("delivered"), even with the app closed
   try {
     await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
@@ -146,6 +195,7 @@ class PushService {
     if (_ready) {
       try {
         FirebaseMessaging.onMessage.listen((m) {
+          if (m.data['type'] == 'call') return; // the open app already gets it live
           if (m.data['conversation_id'] != activeConversationId) _showFromData(m.data);
           Supabase.instance.client.rpc('mark_delivered').catchError((_) => null);
         });
@@ -184,6 +234,12 @@ class PushService {
     } catch (e) {
       lastError = 'token: $e';
     }
+  }
+
+  static Future<void> cancelCall(String callId) async {
+    try {
+      await _local.cancel(callId.hashCode & 0x7fffffff);
+    } catch (_) {}
   }
 
   /// Opens the chat when the user taps a notification.

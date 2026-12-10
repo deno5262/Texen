@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
+import '../services/bubble_service.dart';
 import '../services/fx.dart';
 import '../services/push_service.dart';
 import '../widgets/hud.dart';
@@ -18,12 +19,16 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   Map<String, dynamic> _p = {};
   bool _loaded = false;
+  bool _bubbles = false;
   String get _me => _db.auth.currentUser!.id;
 
   @override
   void initState() {
     super.initState();
     _reload();
+    BubbleService.isOn().then((v) {
+      if (mounted) setState(() => _bubbles = v);
+    });
   }
 
   Future<void> _reload() async {
@@ -127,6 +132,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 subtitle: Text(t(context, 'showTypingNameDesc')),
                 value: _p['show_typing_name'] == true,
                 onChanged: (v) => _update({'show_typing_name': v}),
+              ),
+              const Divider(color: HC.border),
+              SwitchListTile(
+                activeColor: HC.cyan,
+                title: Text(t(context, 'bubbles')),
+                subtitle: Text(t(context, 'bubblesDesc')),
+                value: _bubbles,
+                onChanged: (v) async {
+                  final ok = await BubbleService.setOn(v);
+                  if (!mounted) return;
+                  setState(() => _bubbles = v && ok);
+                  if (v && !ok) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(t(context, 'bubblesPerm'))));
+                  }
+                },
               ),
               const Divider(color: HC.border),
               ListTile(

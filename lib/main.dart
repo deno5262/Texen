@@ -7,6 +7,8 @@ import 'models.dart';
 import 'screens/chat_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'services/bubble_service.dart';
+import 'services/call_service.dart';
 import 'services/fx.dart';
 import 'services/presence_service.dart';
 import 'services/push_service.dart';
@@ -14,13 +16,35 @@ import 'widgets/hud.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
+/// The floating bubble is a second small Flutter view; Android looks for this function in main.dart.
+@pragma('vm:entry-point')
+void overlayMain() => bubbleMain();
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
   await loadLang();
   await Fx.init();
   await PushService.init();
+  CallService.navKey = navigatorKey;
+  WidgetsBinding.instance.addObserver(_Life());
   runApp(const TextGenApp());
+}
+
+/// Hides the floating bubble whenever the app itself is on screen.
+class _Life with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) BubbleService.hide();
+  }
+}
+
+void _onTap(String payload) {
+  if (payload.startsWith('call|')) {
+    CallService.instance.handlePayload(payload);
+  } else {
+    _openConversation(payload);
+  }
 }
 
 final supa = Supabase.instance.client;
@@ -52,14 +76,16 @@ class TextGenApp extends StatelessWidget {
             final session = supa.auth.currentSession;
             if (session == null) {
               PresenceService.instance.stop();
+              CallService.instance.stop();
               _pushRegistered = false;
               return const LoginScreen();
             }
             PresenceService.instance.start();
+            CallService.instance.start();
             if (!_pushRegistered) {
               _pushRegistered = true;
               PushService.registerForUser();
-              PushService.listenOpen(_openConversation);
+              PushService.listenOpen(_onTap);
             }
             return const HomeScreen();
           },
