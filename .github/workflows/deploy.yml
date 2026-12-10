@@ -59,6 +59,20 @@ jobs:
               sed -i "s|<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">|&\n    <uses-permission android:name=\"android.permission.$P\"/>|" "$MANIFEST"
             fi
           done
+          # some plugins (flutter_webrtc, ...) are built against an old Android SDK; raise them to 35
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/compilesdk.gradle" <<'GRADLE'
+          allprojects { p ->
+            p.afterEvaluate {
+              if (p.plugins.hasPlugin('com.android.library')) {
+                try {
+                  def cur = p.android.compileSdkVersion.toString().replaceAll('[^0-9]', '')
+                  if (cur && cur.toInteger() < 35) { p.android.compileSdkVersion 35 }
+                } catch (Throwable ignored) { }
+              }
+            }
+          }
+          GRADLE
           sed -i 's/android:label="[^"]*"/android:label="TextGen"/' "$MANIFEST"
           # voice recording and Firebase need Android 7.0+ (API 24)
           sed -i -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 24/' android/app/build.gradle* || true
