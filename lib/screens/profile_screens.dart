@@ -3,6 +3,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
+import '../services/dm_service.dart';
 import '../models.dart';
 import '../services/chat_list_repo.dart';
 import '../services/media_service.dart';
@@ -66,7 +67,7 @@ bool noteActive(Map<String, dynamic> p) {
 /// Edits my 24-hour note. Returns true when something changed.
 Future<bool> editMyNote(BuildContext context, {String? current}) async {
   final v = await promptText(context,
-      title: t(context, 'yourNote'), initial: current ?? '', hint: t(context, 'noteHint'), maxLength: 60);
+      title: t(context, 'yourNote'), initial: current ?? '', hint: t(context, 'noteHint'), maxLength: 200, multiline: true);
   if (v == null) return false;
   try {
     await _db.from('profiles').update({
@@ -258,4 +259,168 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ]),
     );
   }
+}
+
+
+/// Opens a note: everyone can read it whole, react to it or answer it in the inbox.
+/// The owner sees who reacted and can edit or delete it. Returns true if my note changed.
+Future<bool> showNoteSheet(BuildContext context, Map<String, dynamic> owner) async {
+  final me = _db.auth.currentUser!.id;
+  final ownerId = owner['id'] as String;
+  final mine = ownerId == me;
+  final note = (owner['note'] as String?) ?? '';
+  final reply = TextEditingController();
+  var changed = false;
+  String? myReaction;
+  List<Map<String, dynamic>> reactions = [];
+  try {
+    final rows = await _db
+        .from('note_reactions')
+        .select('user_id, emoji, profiles!note_reactions_user_id_fkey(*)')
+        .eq('note_owner', ownerId);
+    reactions = List<Map<String, dynamic>>.from(rows);
+    for (final r in reactions) {
+      if (r['user_id'] == me) myReaction = r['emoji'] as String;
+    }
+  } catch (_) {}
+  if (!context.mounted) return false;
+  const emojis = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
+
+  await showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: HC.panel,
+    builder: (ctx) => StatefulBuilder(builder: (ctx, setS) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(18),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Avatar(url: owner['avatar_url'] as String?, name: (owner['display_name'] as String?) ?? '?', radius: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(mine ? t(ctx, 'yourNote') : Nick.of(owner),
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                ),
+              ]),
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: HC.cyan.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: HC.cyan.withOpacity(0.5)),
+                ),
+                child: SelectableText(note, style: const TextStyle(fontSize: 17, height: 1.3)),
+              ),
+              const SizedBox(height: 14),
+              if (mine) ...[
+                Text('${t(ctx, 'noteReactions')} (${reactions.length})',
+                    style: const TextStyle(color: HC.dim, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                if (reactions.isEmpty) Text(t(ctx, 'noteNoReactions'), style: const TextStyle(color: HC.dim)),
+                for (final r in reactions)
+                  Builder(builder: (_) {
+                    final p = Map<String, dynamic>.from((r['profiles'] ?? {}) as Map);
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Avatar(url: p['avatar_url'] as String?, name: (p['display_name'] as String?) ?? '?', radius: 18),
+                      title: Text(Nick.of(p)),
+                      trailing: Text(r['emoji'] as String, style: const TextStyle(fontSize: 22)),
+                    );
+                  }),
+                const SizedBox(height: 8),
+                Row(children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.edit_outlined),
+                      label: Text(t(ctx, 'edit')),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        if (await editMyNote(context, current: note)) changed = true;
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.delete_outline, color: HC.red),
+                      label: Text(t(ctx, 'noteDelete'), style: const TextStyle(color: HC.red)),
+                      onPressed: () async {
+                        try {
+                          await _db.from('profiles').update({'note': null, 'note_at': null}).eq('id', me);
+                          changed = true;
+                        } catch (_) {}
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                    ),
+                  ),
+                ]),
+              ] else ...[
+                Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                  for (final e in emojis)
+                    GestureDetector(
+                      onTap: () async {
+                        final off = myReaction == e;
+                        setS(() => myReaction = off ? null : e);
+                        try {
+                          if (off) {
+                            await _db.from('note_reactions').delete().eq('note_owner', ownerId).eq('user_id', me);
+                          } else {
+                            await _db.from('note_reactions').upsert(
+                                {'note_owner': ownerId, 'user_id': me, 'emoji': e},
+                                onConflict: 'note_owner,user_id');
+                            sendDm(ownerId, '📝 ${t(ctx, 'noteReacted')} $e').catchError((_) => '');
+                          }
+                        } catch (_) {}
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: myReaction == e ? HC.cyan.withOpacity(0.25) : Colors.transparent,
+                          border: Border.all(color: myReaction == e ? HC.cyan : Colors.transparent),
+                        ),
+                        child: Text(e, style: const TextStyle(fontSize: 28)),
+                      ),
+                    ),
+                ]),
+                const SizedBox(height: 12),
+                Row(children: [
+                  Expanded(
+                    child: HudField(controller: reply, hint: t(ctx, 'noteReplyHint'), pill: true),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.send_rounded, color: HC.cyan),
+                    onPressed: () async {
+                      final txt = reply.text.trim();
+                      if (txt.isEmpty) return;
+                      reply.clear();
+                      try {
+                        final short = note.length > 60 ? '${note.substring(0, 60)}…' : note;
+                        await sendDm(ownerId, '📝 ${t(ctx, 'noteReplied')} “$short”\n$txt');
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(ctx, 'sSent'))));
+                        }
+                      } catch (_) {
+                        if (ctx.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(ctx, 'failed'))));
+                      }
+                    },
+                  ),
+                ]),
+              ],
+            ]),
+          ),
+        ),
+      );
+    }),
+  );
+  reply.dispose();
+  return changed;
 }

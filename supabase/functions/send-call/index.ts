@@ -63,6 +63,7 @@ Deno.serve(async (req) => {
     const { data: bl } = await admin.from("user_blocks").select("blocked").eq("user_id", to).eq("target_id", me).maybeSingle();
     if (bl?.blocked) return new Response("blocked", { headers: cors });
 
+    const { data: nk } = await admin.from("nicknames").select("nickname").eq("user_id", to).eq("target_id", me).maybeSingle();
     const { data: tokens } = await admin.from("device_tokens").select("token,v").eq("user_id", to);
     if (!tokens?.length) return new Response("no tokens", { headers: cors });
     const { data: p } = await admin.from("profiles").select("display_name,avatar_url").eq("id", me).single();
@@ -84,7 +85,7 @@ Deno.serve(async (req) => {
               type: "call",
               call_id: String(call_id),
               from_id: me,
-              name: p?.display_name ?? "TextGen",
+              name: nk?.nickname ?? p?.display_name ?? "TextGen",
               avatar: p?.avatar_url ?? "",
               video: video ? "1" : "0",
               conv_id: String(conv_id ?? ""),

@@ -1,0 +1,1 @@
+library tg_shortcut;

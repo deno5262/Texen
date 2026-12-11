@@ -5,6 +5,7 @@ import 'dart:ui' show Color;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -13,6 +14,7 @@ import 'bubble_service.dart';
 
 import '../firebase_options.dart';
 
+const MethodChannel _shortcutCh = MethodChannel('textgen/shortcut');
 final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
 const String _channelId = 'textgen_messages';
 void Function(String conversationId)? _tapHandler;
@@ -114,13 +116,26 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
   final text = (d['text'] as String?) ?? body;
   final isGroup = d['is_group'] == '1' || d['is_group'] == 'true';
   ByteArrayAndroidIcon? icon;
+  Uint8List? avatarBytes;
   final avatar = d['avatar'] as String?;
   if (avatar != null && avatar.isNotEmpty) {
-    final bytes = await _download(avatar);
-    if (bytes != null) icon = ByteArrayAndroidIcon(bytes);
+    avatarBytes = await _download(avatar);
+    if (avatarBytes != null) icon = ByteArrayAndroidIcon(avatarBytes);
+  }
+  // a conversation shortcut makes Android show the sender's picture on the left, even when collapsed
+  var shortcutOk = false;
+  if (conv.isNotEmpty) {
+    try {
+      shortcutOk = (await _shortcutCh.invokeMethod<bool>('publish', {
+            'id': conv,
+            'name': isGroup ? title : senderName,
+            'icon': avatarBytes,
+          })) ==
+          true;
+    } catch (_) {}
   }
   // MessagingStyle puts the sender's picture on the LEFT, like Messenger / WhatsApp
-  final person = Person(name: senderName, key: 'u_$senderName', important: true, icon: icon);
+  final person = Person(name: senderName, key: (d['sender_id'] as String?) ?? 'u_$senderName', important: true, icon: icon);
   final style = MessagingStyleInformation(
     const Person(name: 'Me'),
     conversationTitle: isGroup ? title : null,
@@ -143,6 +158,7 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
         visibility: NotificationVisibility.public,
         category: AndroidNotificationCategory.message,
         color: const Color(0xFF4DD0FF),
+        shortcutId: shortcutOk ? conv : null,
         styleInformation: style,
       ),
     ),

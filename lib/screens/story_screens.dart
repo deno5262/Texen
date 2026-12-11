@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -6,6 +10,8 @@ import 'package:video_player/video_player.dart';
 
 import '../l10n.dart';
 import '../models.dart';
+import '../services/chat_list_repo.dart';
+import '../services/dm_service.dart';
 import '../services/media_service.dart';
 import '../widgets/hud.dart';
 
@@ -19,6 +25,8 @@ class StoryGroup {
 }
 
 class StoryRepo {
+  static const maxBytes = 50 * 1024 * 1024; // storage limit of the server
+
   static Future<List<StoryGroup>> load() async {
     final since = DateTime.now().toUtc().subtract(const Duration(hours: 24)).toIso8601String();
     final rows = await _db.from('stories').select('*, profiles(*)').gte('created_at', since).order('created_at');
@@ -30,7 +38,6 @@ class StoryRepo {
     }
     final me = _db.auth.currentUser!.id;
     final list = by.values.toList();
-    // my own story first, then newest activity
     list.sort((a, b) {
       if (a.userId == me) return -1;
       if (b.userId == me) return 1;
@@ -41,25 +48,161 @@ class StoryRepo {
 
   static String url(String path) => _db.storage.from('stories').getPublicUrl(path);
 
-  static Future<bool> add(ImageSource source, {bool video = false, int durationS = 5}) async {
-    try {
-      final picker = ImagePicker();
-      final XFile? x = video
-          ? await picker.pickVideo(source: source, maxDuration: const Duration(seconds: 30))
-          : await picker.pickImage(source: source, maxWidth: 1440, imageQuality: 82);
-      if (x == null) return false;
-      final bytes = await x.readAsBytes();
-      final me = _db.auth.currentUser!.id;
-      final path = '$me/${DateTime.now().microsecondsSinceEpoch}.${video ? 'mp4' : 'jpg'}';
-      await Media.upload('stories', path, bytes, video ? 'video/mp4' : (x.mimeType ?? 'image/jpeg'));
-      await _db.from('stories').insert({'user_id': me, 'media_path': path, 'media_type': video ? 'video' : 'image', 'duration_s': durationS});
-      return true;
-    } catch (_) {
-      return false;
+  /// Step 1: choose the photo / video. Nothing is posted yet.
+  static Future<XFile?> pickMedia(ImageSource source, bool video) async {
+    final picker = ImagePicker();
+    if (video) {
+      return picker.pickVideo(source: source, maxDuration: const Duration(minutes: 2));
     }
+    return picker.pickImage(source: source, maxWidth: 1600, imageQuality: 85);
+  }
+
+  /// Step 2 (after the person pressed "Post"). Throws a readable String on failure.
+  static Future<void> post(XFile x, {required bool video, required int durationS}) async {
+    final len = await x.length();
+    if (len > maxBytes) throw 'tooBig';
+    final bytes = await x.readAsBytes();
+    final me = _db.auth.currentUser!.id;
+    final lower = x.path.toLowerCase();
+    final ext = video ? (lower.endsWith('.mov') ? 'mov' : 'mp4') : 'jpg';
+    final path = '$me/${DateTime.now().microsecondsSinceEpoch}.$ext';
+    final ct = video ? (ext == 'mov' ? 'video/quicktime' : 'video/mp4') : 'image/jpeg';
+    await Media.upload('stories', path, bytes, ct);
+    await _db.from('stories').insert({
+      'user_id': me,
+      'media_path': path,
+      'media_type': video ? 'video' : 'image',
+      'duration_s': durationS,
+    });
   }
 }
 
+// ---------------------------------------------------------------- compose
+class StoryComposeScreen extends StatefulWidget {
+  final XFile file;
+  final bool video;
+  const StoryComposeScreen({super.key, required this.file, required this.video});
+  @override
+  State<StoryComposeScreen> createState() => _StoryComposeScreenState();
+}
+
+class _StoryComposeScreenState extends State<StoryComposeScreen> {
+  int _seconds = 15;
+  bool _busy = false;
+  String? _error;
+  VideoPlayerController? _vc;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.video) {
+      _vc = VideoPlayerController.file(File(widget.file.path))
+        ..initialize().then((_) {
+          if (!mounted) return;
+          _vc!.setLooping(true);
+          _vc!.play();
+          setState(() {});
+        }).catchError((_) {});
+    }
+  }
+
+  @override
+  void dispose() {
+    _vc?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _post() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await StoryRepo.post(widget.file, video: widget.video, durationS: _seconds);
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e == 'tooBig' ? t(context, 'sTooBig') : '${t(context, 'failed')}: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final v = _vc;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(children: [
+        Positioned.fill(
+          child: widget.video
+              ? (v != null && v.value.isInitialized
+                  ? Center(child: AspectRatio(aspectRatio: v.value.aspectRatio, child: VideoPlayer(v)))
+                  : const Center(child: CircularProgressIndicator(color: HC.cyan)))
+              : Image.file(File(widget.file.path), fit: BoxFit.contain),
+        ),
+        SafeArea(
+          child: Column(children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: IconButton(
+                icon: const Icon(Icons.close, color: Colors.white),
+                onPressed: _busy ? null : () => Navigator.pop(context, false),
+              ),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              color: const Color(0xCC000000),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                if (!widget.video) ...[
+                  Text(t(context, 'storyDuration'), style: const TextStyle(color: Colors.white70)),
+                  const SizedBox(height: 8),
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    for (final n in [5, 15, 30])
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: ChoiceChip(
+                          label: Text('$n ${t(context, 'secondsShort')}'),
+                          selected: _seconds == n,
+                          selectedColor: HC.cyan,
+                          labelStyle: TextStyle(color: _seconds == n ? Colors.black : Colors.white),
+                          onSelected: _busy ? null : (_) => setState(() => _seconds = n),
+                        ),
+                      ),
+                  ]),
+                ] else if (v != null && v.value.isInitialized)
+                  Text('${t(context, 'sVideoLen')}: ${v.value.duration.inSeconds}s',
+                      style: const TextStyle(color: Colors.white70)),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(_error!, style: const TextStyle(color: HC.red)),
+                  ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    onPressed: _busy ? null : _post,
+                    icon: _busy
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
+                        : const Icon(Icons.send_rounded),
+                    label: Text(_busy ? t(context, 'sPosting') : t(context, 'sPost')),
+                    style: ElevatedButton.styleFrom(backgroundColor: HC.cyan, foregroundColor: Colors.black),
+                  ),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- viewer
 class StoryViewer extends StatefulWidget {
   final List<StoryGroup> groups;
   final int start;
@@ -74,8 +217,15 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   int _si = 0;
   VideoPlayerController? _video;
   int _token = 0; // ignores late callbacks from a story we already left
+  final _reply = TextEditingController();
+  final _focus = FocusNode();
+  final Set<String> _liked = {};
+  bool _heart = false;
+  DateTime _shownAt = DateTime.now();
 
+  String get _me => _db.auth.currentUser!.id;
   StoryGroup get _g => widget.groups[_gi];
+  bool get _mine => _g.userId == _me;
 
   @override
   void initState() {
@@ -83,6 +233,14 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     _c.addStatusListener((s) {
       if (s == AnimationStatus.completed) _next();
     });
+    _focus.addListener(() {
+      if (_focus.hasFocus) {
+        _pause();
+      } else {
+        _resume();
+      }
+    });
+    _loadLikes();
     _startCurrent();
   }
 
@@ -91,7 +249,33 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     _token++;
     _c.dispose();
     _video?.dispose();
+    _reply.dispose();
+    _focus.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadLikes() async {
+    try {
+      final rows = await _db.from('story_likes').select('story_id').eq('user_id', _me);
+      if (mounted) setState(() => _liked.addAll([for (final r in rows) r['story_id'] as String]));
+    } catch (_) {}
+  }
+
+  Future<void> _waitImage(String url) async {
+    try {
+      final stream = NetworkImage(url).resolve(const ImageConfiguration());
+      final c = Completer<void>();
+      late ImageStreamListener l;
+      l = ImageStreamListener((_, __) {
+        c.complete();
+        stream.removeListener(l);
+      }, onError: (_, __) {
+        c.complete();
+        stream.removeListener(l);
+      });
+      stream.addListener(l);
+      await c.future.timeout(const Duration(seconds: 10), onTimeout: () {});
+    } catch (_) {}
   }
 
   Future<void> _startCurrent() async {
@@ -100,7 +284,12 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     final old = _video;
     _video = null;
     old?.dispose();
+    _shownAt = DateTime.now();
     final story = _g.stories[_si];
+    if (!_mine) {
+      _db.from('story_views').upsert({'story_id': story['id'], 'viewer_id': _me},
+          onConflict: 'story_id,viewer_id').then((_) {}, onError: (_) {});
+    }
     if (story['media_type'] == 'video') {
       final vc = VideoPlayerController.networkUrl(Uri.parse(StoryRepo.url(story['media_path'] as String)));
       _video = vc;
@@ -120,9 +309,13 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
         }
       }
     } else {
-      _c.duration = Duration(seconds: (story['duration_s'] as num?)?.toInt() ?? 5);
       if (mounted) setState(() {});
-      _c.forward(from: 0);
+      // the clock only starts once the picture is really on screen
+      await _waitImage(StoryRepo.url(story['media_path'] as String));
+      if (my != _token || !mounted) return;
+      _c.duration = Duration(seconds: (story['duration_s'] as num?)?.toInt() ?? 5);
+      _shownAt = DateTime.now();
+      if (!_focus.hasFocus) _c.forward(from: 0);
     }
   }
 
@@ -168,8 +361,120 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   }
 
   void _resume() {
-    _c.forward();
+    if (_focus.hasFocus) return;
+    if (_c.duration != null && _c.value < 1) _c.forward();
     _video?.play();
+  }
+
+  Future<void> _toggleLike() async {
+    final id = _g.stories[_si]['id'] as String;
+    HapticFeedback.mediumImpact();
+    try {
+      if (_liked.contains(id)) {
+        setState(() => _liked.remove(id));
+        await _db.from('story_likes').delete().eq('story_id', id).eq('user_id', _me);
+      } else {
+        setState(() {
+          _liked.add(id);
+          _heart = true;
+        });
+        Future.delayed(const Duration(milliseconds: 700), () {
+          if (mounted) setState(() => _heart = false);
+        });
+        await _db.from('story_likes').upsert({'story_id': id, 'user_id': _me, 'emoji': '❤️'}, onConflict: 'story_id,user_id');
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _sendReply() async {
+    final text = _reply.text.trim();
+    if (text.isEmpty) return;
+    _reply.clear();
+    _focus.unfocus();
+    try {
+      await sendDm(_g.userId, '📖 ${t(context, 'sReplied')}: $text');
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'sSent'))));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
+    }
+  }
+
+  Future<void> _share() async {
+    _pause();
+    final story = _g.stories[_si];
+    final chats = await ChatListRepo.load().catchError((_) => <ChatPreview>[]);
+    if (!mounted) return;
+    final pick = await showModalBottomSheet<ChatPreview>(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Text(t(context, 'sShare'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          for (final c in chats)
+            ListTile(
+              leading: Avatar(url: c.info.avatar(_me), name: c.info.title(_me), radius: 20, group: c.info.isGroup),
+              title: Text(c.info.title(_me)),
+              onTap: () => Navigator.pop(ctx, c),
+            ),
+        ]),
+      ),
+    );
+    if (pick != null) {
+      try {
+        final who = Nick.of(_g.user);
+        if (story['media_type'] == 'image') {
+          final bytes = await _db.storage.from('stories').download(story['media_path'] as String);
+          final path = '${pick.info.id}/${DateTime.now().microsecondsSinceEpoch}.jpg';
+          await Media.upload('chat-media', path, bytes, 'image/jpeg');
+          await sendToConversation(pick.info.id, '📷 Photo', kind: 'image', extra: {'media_url': path});
+        } else {
+          await sendToConversation(pick.info.id, '🎬 ${t(context, 'sVideoFrom')} $who');
+        }
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'sSent'))));
+      } catch (_) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
+      }
+    }
+    _resume();
+  }
+
+  Future<void> _showViewers() async {
+    _pause();
+    final id = _g.stories[_si]['id'] as String;
+    List<Map<String, dynamic>> views = [], likes = [];
+    try {
+      views = List<Map<String, dynamic>>.from(
+          await _db.from('story_views').select('viewer_id, profiles!story_views_viewer_id_fkey(*)').eq('story_id', id));
+      likes = List<Map<String, dynamic>>.from(await _db.from('story_likes').select('user_id, emoji').eq('story_id', id));
+    } catch (_) {}
+    if (!mounted) return;
+    final likedBy = {for (final l in likes) l['user_id'] as String: l['emoji'] as String};
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Text('👁 ${views.length}   ❤️ ${likes.length}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          if (views.isEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(t(context, 'sNoViews'), style: const TextStyle(color: HC.dim))),
+          for (final v in views)
+            Builder(builder: (_) {
+              final p = Map<String, dynamic>.from((v['profiles'] ?? {}) as Map);
+              return ListTile(
+                leading: Avatar(url: p['avatar_url'] as String?, name: (p['display_name'] as String?) ?? '?', radius: 20),
+                title: Text(Nick.of(p)),
+                trailing: Text(likedBy[v['viewer_id']] ?? '', style: const TextStyle(fontSize: 22)),
+              );
+            }),
+        ]),
+      ),
+    );
+    _resume();
   }
 
   Widget _media(Map<String, dynamic> story) {
@@ -183,6 +488,8 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     return Image.network(
       StoryRepo.url(story['media_path'] as String),
       fit: BoxFit.contain,
+      width: double.infinity,
+      height: double.infinity,
       errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image, color: HC.dim, size: 48)),
       loadingBuilder: (c, child, p) => p == null ? child : const Center(child: CircularProgressIndicator(color: HC.cyan)),
     );
@@ -191,58 +498,108 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   @override
   Widget build(BuildContext context) {
     final story = _g.stories[_si];
-    final mine = _g.userId == _db.auth.currentUser!.id;
     final created = DateTime.parse(story['created_at'] as String).toLocal();
+    final liked = _liked.contains(story['id']);
     return Scaffold(
       backgroundColor: Colors.black,
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapUp: (d) {
-          if (d.globalPosition.dx < MediaQuery.of(context).size.width / 3) {
-            _prev();
-          } else {
-            _next();
-          }
-        },
-        onLongPressStart: (_) => _pause(),
-        onLongPressEnd: (_) => _resume(),
-        child: Stack(children: [
-          Positioned.fill(child: _media(story)),
-          SafeArea(
-            child: Column(children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                child: AnimatedBuilder(
-                  animation: _c,
-                  builder: (_, __) => Row(children: [
-                    for (var i = 0; i < _g.stories.length; i++)
+      resizeToAvoidBottomInset: true,
+      body: Stack(children: [
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) {
+              if (_focus.hasFocus) {
+                _focus.unfocus();
+                return;
+              }
+              // ignore the finger that opened the story
+              if (DateTime.now().difference(_shownAt).inMilliseconds < 350) return;
+              if (d.globalPosition.dx < MediaQuery.of(context).size.width / 3) {
+                _prev();
+              } else {
+                _next();
+              }
+            },
+            onLongPressStart: (_) => _pause(),
+            onLongPressEnd: (_) => _resume(),
+            child: _media(story),
+          ),
+        ),
+        if (_heart)
+          const IgnorePointer(
+            child: Center(child: Text('❤️', style: TextStyle(fontSize: 110))),
+          ),
+        SafeArea(
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+              child: AnimatedBuilder(
+                animation: _c,
+                builder: (_, __) => Row(children: [
+                  for (var i = 0; i < _g.stories.length; i++)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: LinearProgressIndicator(
+                          value: i < _si ? 1.0 : (i == _si ? _c.value : 0.0),
+                          minHeight: 3,
+                          color: Colors.white,
+                          backgroundColor: Colors.white24,
+                        ),
+                      ),
+                    ),
+                ]),
+              ),
+            ),
+            ListTile(
+              leading: Avatar(url: _g.user['avatar_url'] as String?, name: _g.user['display_name'] as String, radius: 18),
+              title: Text(_mine ? t(context, 'yourStory') : Nick.of(_g.user),
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              subtitle: Text(DateFormat.jm().format(created), style: const TextStyle(color: Colors.white70)),
+              trailing: _mine
+                  ? IconButton(icon: const Icon(Icons.delete_outline, color: Colors.white), onPressed: _deleteCurrent)
+                  : IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => Navigator.pop(context)),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              color: const Color(0x88000000),
+              child: _mine
+                  ? Row(children: [
+                      TextButton.icon(
+                        onPressed: _showViewers,
+                        icon: const Icon(Icons.visibility_outlined, color: Colors.white),
+                        label: Text(t(context, 'sViews'), style: const TextStyle(color: Colors.white)),
+                      ),
+                    ])
+                  : Row(children: [
                       Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 2),
-                          child: LinearProgressIndicator(
-                            value: i < _si ? 1.0 : (i == _si ? _c.value : 0.0),
-                            minHeight: 3,
-                            color: Colors.white,
-                            backgroundColor: Colors.white24,
+                        child: TextField(
+                          controller: _reply,
+                          focusNode: _focus,
+                          style: const TextStyle(color: Colors.white),
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _sendReply(),
+                          decoration: InputDecoration(
+                            hintText: t(context, 'sReplyHint'),
+                            hintStyle: const TextStyle(color: Colors.white54),
+                            filled: true,
+                            fillColor: const Color(0x33FFFFFF),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none),
                           ),
                         ),
                       ),
-                  ]),
-                ),
-              ),
-              ListTile(
-                leading: Avatar(url: _g.user['avatar_url'] as String?, name: _g.user['display_name'] as String, radius: 18),
-                title: Text(mine ? t(context, 'yourStory') : Nick.of(_g.user),
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                subtitle: Text(DateFormat.jm().format(created), style: const TextStyle(color: Colors.white70)),
-                trailing: mine
-                    ? IconButton(icon: const Icon(Icons.delete_outline, color: Colors.white), onPressed: _deleteCurrent)
-                    : IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => Navigator.pop(context)),
-              ),
-            ]),
-          ),
-        ]),
-      ),
+                      IconButton(
+                        icon: Icon(liked ? Icons.favorite : Icons.favorite_border, color: liked ? Colors.redAccent : Colors.white),
+                        onPressed: _toggleLike,
+                      ),
+                      IconButton(icon: const Icon(Icons.send_outlined, color: Colors.white), onPressed: _share),
+                    ]),
+            ),
+          ]),
+        ),
+      ]),
     );
   }
 }

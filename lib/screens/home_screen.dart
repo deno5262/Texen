@@ -3,10 +3,12 @@ import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../call_log.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../services/chat_list_repo.dart';
 import '../services/fx.dart';
+import '../services/local_cache.dart';
 import '../services/presence_service.dart';
 import '../widgets/hud.dart';
 import 'chat_screen.dart';
@@ -41,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _showCached();
     _load();
     _loadExtras();
     PresenceService.instance.addListener(_onPresence);
@@ -81,6 +84,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  /// Paint the last known lists immediately, then refresh from the server.
+  Future<void> _showCached() async {
+    final cached = await ChatListRepo.loadCached();
+    final ex = await LocalCache.get('extras');
+    if (!mounted) return;
+    setState(() {
+      if (cached != null && _chats.isEmpty) {
+        _chats = cached;
+        _loading = false;
+      }
+      if (ex is Map && _meProfile == null) {
+        try {
+          if (ex['me'] != null) _meProfile = Map<String, dynamic>.from(ex['me'] as Map);
+          _people = [for (final p in (ex['people'] as List)) Map<String, dynamic>.from(p as Map)];
+          _stories = [
+            for (final g in (ex['stories'] as List))
+              StoryGroup(Map<String, dynamic>.from(g['user'] as Map),
+                  [for (final r in (g['stories'] as List)) Map<String, dynamic>.from(r as Map)])
+          ];
+          Nick.map = {for (final e in (ex['nicks'] as Map).entries) e.key as String: e.value as String};
+        } catch (_) {}
+      }
+    });
+  }
+
   Future<void> _load() async {
     ChatListRepo.markDelivered();
     try {
@@ -105,6 +133,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _meProfile = Map<String, dynamic>.from(me);
           _people = [for (final p in people) Map<String, dynamic>.from(p)];
         });
+        LocalCache.put('extras', {
+          'me': _meProfile,
+          'people': _people,
+          'stories': [for (final g in _stories) {'user': g.user, 'stories': g.stories}],
+          'nicks': Nick.map,
+        });
       }
     } catch (_) {}
   }
@@ -119,6 +153,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       body = t(context, 'photo');
     } else if (m['kind'] == 'voice') {
       body = t(context, 'voice');
+    } else if (CallLog.isCall(m['body'])) {
+      final cl = CallLog.parse(m['body'] as String);
+      body = '📞 ${cl.video ? t(context, 'videoCall') : t(context, 'voiceCall')}';
     } else {
       body = m['body'] as String;
     }
@@ -200,37 +237,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     if (pick == null) return;
-    var seconds = 5;
-    if (pick[1] == false) {
-      final d = await showModalBottomSheet<int>(
-        context: context,
-        backgroundColor: HC.panel,
-        builder: (ctx) => SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(t(context, 'storyDuration'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            ),
-            for (final n in [5, 15, 30])
-              ListTile(
-                leading: const Icon(Icons.timer_outlined, color: HC.cyan),
-                title: Text('$n ${t(context, 'secondsShort')}'),
-                onTap: () => Navigator.pop(ctx, n),
-              ),
-          ]),
-        ),
-      );
-      if (d == null) return;
-      seconds = d;
-    }
-    final ok = await StoryRepo.add(pick[0] as ImageSource, video: pick[1] as bool, durationS: seconds);
-    if (!mounted) return;
-    if (ok) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyPosted'))));
-      _loadExtras();
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
-    }
+    final isVideo = pick[1] as bool;
+    XFile? x;
+    try {
+      x = await StoryRepo.pickMedia(pick[0] as ImageSource, isVideo);
+    } catch (_) {}
+    if (x == null || !mounted) return;
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(fullscreenDialog: true, builder: (_) => StoryComposeScreen(file: x!, video: isVideo)),
+    );
+    if (!mounted || ok != true) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyPosted'))));
+    _loadExtras();
   }
 
   Future<void> _viewStory(int index) async {
@@ -530,7 +549,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
     return SizedBox(
-      height: 112,
+      height: 148,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -545,7 +564,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               note: myNote,
               notePlaceholder: true,
               onNoteTap: () async {
-                if (await editMyNote(context, current: myNote)) _loadExtras();
+                if (myNote == null) {
+                  if (await editMyNote(context)) _loadExtras();
+                } else if (await showNoteSheet(context, _meProfile!)) {
+                  _loadExtras();
+                }
               },
               onPlus: _addStory,
             ),
@@ -567,7 +590,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ring: _stories.any((g) => g.userId == id),
                   note: noteActive(byId[id]!) ? byId[id]!['note'] as String : null,
                   online: PresenceService.instance.isOnline(id),
-                  onNoteTap: () => _openUser(byId[id]!),
+                  onNoteTap: () => showNoteSheet(context, byId[id]!),
                 ),
               ),
         ],
@@ -589,25 +612,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         name: (p?['display_name'] as String?) ?? '?',
         radius: 27,
         online: online);
-    return Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
-      ring
-          ? Container(
-              padding: const EdgeInsets.all(2.5),
-              decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
-              child: Container(
-                padding: const EdgeInsets.all(2),
-                decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.bg),
-                child: avatar,
-              ),
-            )
-          : avatar,
+    return SizedBox(
+      width: 76,
+      height: 112,
+      child: Stack(clipBehavior: Clip.none, alignment: Alignment.bottomCenter, children: [
+      Positioned(
+        bottom: 0,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: ring
+              ? Container(
+                  padding: const EdgeInsets.all(2.5),
+                  decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
+                  child: Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.bg),
+                    child: avatar,
+                  ),
+                )
+              : avatar,
+        ),
+      ),
       if (note != null || notePlaceholder)
         Positioned(
-          top: -10,
+          bottom: 48,
           child: GestureDetector(
             onTap: onNoteTap,
             child: Container(
-              constraints: const BoxConstraints(maxWidth: 70),
+              constraints: const BoxConstraints(maxWidth: 84),
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
               decoration: BoxDecoration(
                 color: note != null ? HC.cyan : HC.panel,
@@ -615,7 +648,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 border: Border.all(color: note != null ? HC.cyan : HC.border),
               ),
               child: Text(note ?? '+ note',
-                  maxLines: 1,
+                  maxLines: 3,
+                  textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                       fontSize: 10, color: note != null ? HC.onCyan : HC.dim, fontWeight: FontWeight.w600)),
@@ -624,8 +658,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       if (onPlus != null)
         Positioned(
-          right: -2,
-          bottom: -2,
+          right: 8,
+          bottom: 0,
           child: GestureDetector(
             onTap: onPlus,
             child: Container(
@@ -640,7 +674,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
         ),
-    ]);
+    ]),
+    );
   }
 
   Widget _storyItem({required String label, required VoidCallback onTap, VoidCallback? onLongPress, required Widget child}) {
@@ -649,9 +684,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       onLongPress: onLongPress,
       child: Container(
         width: 76,
-        padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
+        padding: const EdgeInsets.fromLTRB(0, 2, 0, 4),
         child: Column(children: [
-          SizedBox(height: 62, child: Center(child: child)),
+          SizedBox(height: 112, child: Center(child: child)),
           const SizedBox(height: 6),
           Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
         ]),

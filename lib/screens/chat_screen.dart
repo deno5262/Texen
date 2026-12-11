@@ -12,10 +12,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../services/fx.dart';
+import '../services/local_cache.dart';
 import '../services/chat_list_repo.dart';
 import '../services/media_service.dart';
 import '../services/push_service.dart';
 import '../services/presence_service.dart';
+import '../call_log.dart';
 import '../services/call_service.dart';
 import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
@@ -101,6 +103,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     PresenceService.instance.addListener(_refresh);
     PushService.activeConversationId = widget.info.id;
+    _showCachedMessages();
     _init();
   }
 
@@ -112,12 +115,20 @@ class _ChatScreenState extends State<ChatScreen> {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, key))));
   }
 
+  Future<void> _showCachedMessages() async {
+    final raw = await LocalCache.get('msgs_${_info.id}');
+    if (raw is! List || !mounted || _messages.isNotEmpty) return;
+    setState(() {
+      _messages.addAll([for (final r in raw) Map<String, dynamic>.from(r as Map)]);
+    });
+  }
+
   Future<void> _init() async {
+    await _loadMessages();
     try {
       final prof = await _db.from('profiles').select('show_typing_name').eq('id', _me).single();
       _shareName = prof['show_typing_name'] == true;
     } catch (_) {}
-    await _loadMessages();
     await _loadReactions();
     await _loadExtras();
     _markRead();
@@ -219,6 +230,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ..addAll([for (final r in rows) Map<String, dynamic>.from(r)]);
         _hasMore = rows.length >= 60;
       });
+      LocalCache.put('msgs_${_info.id}', _messages.take(60).toList());
     } catch (_) {}
   }
 
@@ -557,6 +569,13 @@ class _ChatScreenState extends State<ChatScreen> {
           'conversation_id': _info.id,
           'emoji': emoji,
         }, onConflict: 'message_id,user_id');
+        // tell the owner of the message (push notification)
+        final owner = _messages.where((x) => x['id'] == messageId).firstOrNull?['sender_id'];
+        if (owner != null && owner != _me) {
+          _db.functions
+              .invoke('send-push', body: {'message_id': messageId, 'reaction': emoji})
+              .catchError((_) => FunctionResponse(status: 0));
+        }
       }
       await _loadReactions();
     } catch (_) {
@@ -1072,6 +1091,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    LocalCache.put('msgs_${_info.id}', _messages.take(60).toList());
     PresenceService.instance.removeListener(_refresh);
     PresenceService.instance.setTyping(false, shareName: _shareName);
     _stopTyping?.cancel();
@@ -1109,6 +1129,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (m['deleted_at'] != null) return t(context, 'removed');
     if (m['kind'] == 'image') return t(context, 'photo');
     if (m['kind'] == 'voice') return t(context, 'voice');
+    if (CallLog.isCall(m['body'])) return '📞 ${CallLog.parse(m['body'] as String).video ? t(context, 'videoCall') : t(context, 'voiceCall')}';
     return m['body'] as String;
   }
 
@@ -1247,6 +1268,54 @@ class _ChatScreenState extends State<ChatScreen> {
         !RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(s);
   }
 
+  Widget _callTile(Map<String, dynamic> m, bool mine) {
+    final c = CallLog.parse(m['body'] as String);
+    final missedIn = !c.completed && !mine; // someone called me and I did not pick up
+    final label = c.video ? t(context, 'videoCall') : t(context, 'voiceCall');
+    final title = missedIn
+        ? (c.video ? t(context, 'missedVideo') : t(context, 'missedVoice'))
+        : (!c.completed ? t(context, 'noAnswer') : label);
+    final sub = c.completed
+        ? CallLog.mmss(c.seconds)
+        : DateFormat.jm().format(DateTime.parse(m['created_at'] as String).toLocal());
+    final col = missedIn ? HC.red : HC.cyan;
+    return GestureDetector(
+      onTap: () => _call(c.video),
+      child: Container(
+        width: 230,
+        margin: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: HC.panel,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: col.withOpacity(0.6)),
+        ),
+        child: Row(children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: col.withOpacity(0.18)),
+            child: Icon(
+              missedIn
+                  ? (c.video ? Icons.missed_video_call : Icons.phone_missed)
+                  : (c.video ? Icons.videocam : (mine ? Icons.call_made : Icons.call_received)),
+              color: col,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: TextStyle(color: missedIn ? HC.red : HC.text, fontWeight: FontWeight.w700, fontSize: 15)),
+              const SizedBox(height: 2),
+              Text(sub, style: const TextStyle(color: HC.dim, fontSize: 12)),
+            ]),
+          ),
+          Icon(c.video ? Icons.videocam_outlined : Icons.call_outlined, color: HC.dim, size: 20),
+        ]),
+      ),
+    );
+  }
+
   Widget _bubbleBox(Map<String, dynamic> m, bool mine, {bool preview = false, bool prevSame = false, bool nextSame = false}) {
     final deleted = m['deleted_at'] != null;
     final fg = mine ? HC.onCyan : HC.text;
@@ -1259,6 +1328,8 @@ class _ChatScreenState extends State<ChatScreen> {
       final base = body.runes.length <= 3 ? 48.0 : 30.0;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text(body, style: TextStyle(fontSize: base * sc)));
     }
+
+    if (!deleted && CallLog.isCall(m['body'])) return _callTile(m, mine);
 
     Widget content;
     if (deleted) {
@@ -1480,6 +1551,8 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  final GlobalKey _fieldKey = GlobalKey();
+
   Widget _inputBar() {
     if (_recording) {
       return Padding(
@@ -1513,12 +1586,16 @@ class _ChatScreenState extends State<ChatScreen> {
       Padding(
         padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
         child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          if (!hasText) ...[
-            IconButton(icon: const Icon(Icons.image_outlined, color: HC.cyan), onPressed: _sendImage),
-            IconButton(icon: const Icon(Icons.mic_none, color: HC.cyan), onPressed: _startRecording),
-            IconButton(icon: const Icon(Icons.emoji_emotions_outlined, color: HC.cyan), onPressed: _emojiTray),
-          ],
+          // one stable slot: the text field must keep its position or the keyboard closes
+          hasText
+              ? const SizedBox.shrink(key: ValueKey('lead_empty'))
+              : Row(key: const ValueKey('lead_btns'), mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(icon: const Icon(Icons.image_outlined, color: HC.cyan), onPressed: _sendImage),
+                  IconButton(icon: const Icon(Icons.mic_none, color: HC.cyan), onPressed: _startRecording),
+                  IconButton(icon: const Icon(Icons.emoji_emotions_outlined, color: HC.cyan), onPressed: _emojiTray),
+                ]),
           Expanded(
+            key: _fieldKey,
             child: HudField(
               controller: _input,
               hint: t(context, 'message'),

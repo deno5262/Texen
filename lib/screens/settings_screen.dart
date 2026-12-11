@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n.dart';
 import '../services/bubble_service.dart';
 import '../services/fx.dart';
+import '../services/local_cache.dart';
 import '../services/push_service.dart';
 import '../widgets/hud.dart';
 import 'profile_screens.dart';
@@ -208,6 +209,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: Text(t(context, 'logout'), style: const TextStyle(color: HC.red)),
                 onTap: () async {
                   await PushService.unregister();
+                  await LocalCache.clearAll();
                   await _db.auth.signOut();
                   if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
                 },

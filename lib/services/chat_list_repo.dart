@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models.dart';
+import 'local_cache.dart';
 
 class ChatPreview {
   final ConvInfo info;
@@ -26,7 +27,50 @@ class ChatPreview {
 class ChatListRepo {
   static final _db = Supabase.instance.client;
 
+  static Map<String, dynamic> _toJson(ChatPreview c) => {
+        'id': c.info.id,
+        'is_group': c.info.isGroup,
+        'title': c.info.groupTitle,
+        'photo': c.info.photoUrl,
+        'members': c.info.members,
+        'last': c.last,
+        'unread': c.unread,
+        'prefs': c.prefs,
+        'other_read': c.otherReadAt?.toIso8601String(),
+      };
+
+  static ChatPreview _fromJson(Map<String, dynamic> j) => ChatPreview(
+        ConvInfo(
+          id: j['id'] as String,
+          isGroup: j['is_group'] == true,
+          groupTitle: j['title'] as String?,
+          photoUrl: j['photo'] as String?,
+          members: [for (final m in (j['members'] as List)) Map<String, dynamic>.from(m as Map)],
+        ),
+        j['last'] == null ? null : Map<String, dynamic>.from(j['last'] as Map),
+        (j['unread'] as num?)?.toInt() ?? 0,
+        Map<String, dynamic>.from((j['prefs'] ?? {}) as Map),
+        j['other_read'] == null ? null : DateTime.parse(j['other_read'] as String),
+      );
+
+  /// Last list seen on this phone (shown instantly while the fresh one loads).
+  static Future<List<ChatPreview>?> loadCached() async {
+    final raw = await LocalCache.get('chats');
+    if (raw is! List) return null;
+    try {
+      return [for (final j in raw) _fromJson(Map<String, dynamic>.from(j as Map))];
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<List<ChatPreview>> load() async {
+    final list = await _loadFresh();
+    LocalCache.put('chats', [for (final c in list) _toJson(c)]);
+    return list;
+  }
+
+  static Future<List<ChatPreview>> _loadFresh() async {
     final me = _db.auth.currentUser!.id;
     final mine = await _db.from('conversation_members').select('conversation_id, last_read_at').eq('user_id', me);
     final ids = <String>[for (final m in mine) m['conversation_id'] as String];

@@ -7,6 +7,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../call_log.dart';
 import '../config.dart';
 import '../l10n.dart';
 import '../services/call_service.dart';
@@ -50,6 +51,7 @@ class _CallScreenState extends State<CallScreen> {
   bool _speaker = false;
   bool _camOff = false;
   bool _ending = false;
+  bool _everConnected = false;
   Timer? _timeout, _tick, _vib;
   AudioPlayer? _ring;
   int _seconds = 0;
@@ -239,6 +241,7 @@ class _CallScreenState extends State<CallScreen> {
     if (_phase == _Phase.connected || _ending) return;
     _timeout?.cancel();
     _stopRing();
+    _everConnected = true;
     _setPhase(_Phase.connected);
     HapticFeedback.mediumImpact();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -270,6 +273,7 @@ class _CallScreenState extends State<CallScreen> {
     _stopRing();
     PushService.cancelCall(widget.callId);
     if (signal) _send('end', {});
+    _writeLog();
     if (mounted) setState(() {
       _phase = _Phase.ended;
       _note = note;
@@ -278,6 +282,22 @@ class _CallScreenState extends State<CallScreen> {
     await _cleanup();
     CallService.instance.inCall = false;
     if (mounted) Navigator.of(context).maybePop();
+  }
+
+  bool _logged = false;
+
+  /// The caller leaves a line in the chat: missed / call ended + duration.
+  Future<void> _writeLog() async {
+    if (_logged || !widget.isCaller || widget.convId == null || widget.convId!.isEmpty) return;
+    _logged = true;
+    try {
+      await _db.from('messages').insert({
+        'conversation_id': widget.convId,
+        'sender_id': _me,
+        'kind': 'text',
+        'body': CallLog.build(widget.video, _everConnected, _seconds),
+      });
+    } catch (_) {}
   }
 
   Future<void> _cleanup() async {
@@ -324,6 +344,7 @@ class _CallScreenState extends State<CallScreen> {
     if (!_ending) {
       _ending = true;
       _send('end', {});
+      _writeLog();
       PushService.cancelCall(widget.callId);
       _cleanup();
       CallService.instance.inCall = false;

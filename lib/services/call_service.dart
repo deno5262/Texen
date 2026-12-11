@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../models.dart';
 import '../screens/call_screen.dart';
 
 final _db = Supabase.instance.client;
@@ -67,7 +68,7 @@ class CallService {
       builder: (_) => CallScreen(
         callId: p['call_id'] as String,
         peerId: p['from_id'] as String,
-        peerName: (p['name'] as String?) ?? '',
+        peerName: Nick.map[p['from_id'] as String] ?? (p['name'] as String?) ?? '',
         peerAvatar: av.isEmpty ? null : av,
         video: p['video'] == true,
         isCaller: false,

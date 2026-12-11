@@ -26,15 +26,16 @@ class GrowEmojiButton extends StatefulWidget {
 }
 
 class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderStateMixin {
-  static const double maxScale = 4.0;
+  static const double maxScale = 3.4;
   late final AnimationController _grow =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 6500));
   late final AnimationController _burst =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
   OverlayEntry? _entry;
   Offset _center = Offset.zero;
   bool _bursted = false;
   bool _holding = false;
+  bool _burstThisPress = false; // once it popped, letting go must NOT send
   double _lastTick = 0;
 
   @override
@@ -42,10 +43,11 @@ class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderSt
     super.initState();
     _grow.addListener(() {
       // soft tick every 12 % of growth
-      if (_grow.value - _lastTick >= 0.12) {
+      if (_grow.value - _lastTick >= 0.08) {
         _lastTick = _grow.value;
         HapticFeedback.selectionClick();
       }
+      Fx.inflateRate(0.8 + 0.9 * _grow.value);
     });
     _grow.addStatusListener((s) {
       if (s == AnimationStatus.completed && _holding && !_bursted) _explode();
@@ -54,13 +56,14 @@ class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderSt
 
   @override
   void dispose() {
+    Fx.inflateStop();
     _removeOverlay();
     _grow.dispose();
     _burst.dispose();
     super.dispose();
   }
 
-  double get _scale => 1 + (maxScale - 1) * Curves.easeIn.transform(_grow.value);
+  double get _scale => 1 + (maxScale - 1) * _grow.value; // steady, slow growth
 
   void _removeOverlay() {
     _entry?.remove();
@@ -129,6 +132,8 @@ class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderSt
   void _start() {
     _holding = true;
     _bursted = false;
+    _burstThisPress = false;
+    Fx.inflateStart();
     _lastTick = 0;
     _burst.value = 0;
     HapticFeedback.mediumImpact();
@@ -138,7 +143,9 @@ class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderSt
 
   void _explode() {
     _bursted = true;
+    _burstThisPress = true;
     _grow.stop();
+    Fx.inflateStop();
     Fx.pop();
     _burst.forward(from: 0).whenComplete(() {
       _removeOverlay();
@@ -149,7 +156,8 @@ class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderSt
   void _end() {
     if (!_holding) return;
     _holding = false;
-    if (_bursted) return; // burst already played, nothing is sent
+    Fx.inflateStop();
+    if (_burstThisPress || _bursted) return; // it popped: nothing is sent
     final s = _scale;
     _grow.stop();
     _removeOverlay();
@@ -166,6 +174,7 @@ class _GrowEmojiButtonState extends State<GrowEmojiButton> with TickerProviderSt
       onLongPressCancel: () {
         if (_holding && !_bursted) {
           _holding = false;
+          Fx.inflateStop();
           _grow.stop();
           _removeOverlay();
         }

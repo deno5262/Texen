@@ -122,4 +122,36 @@ class Fx {
     HapticFeedback.heavyImpact();
     _play('pop.wav', 0.9);
   }
+
+  static AudioPlayer? _inflate;
+
+  /// Rubbery balloon-stretching sound while the emoji grows. rate goes up as it gets bigger.
+  static Future<void> inflateStart() async {
+    if (!sound) return;
+    try {
+      await inflateStop();
+      final p = AudioPlayer();
+      _inflate = p;
+      await p.setReleaseMode(ReleaseMode.loop);
+      await p.setVolume(0.55);
+      await p.setPlaybackRate(0.8);
+      await p.play(AssetSource('sounds/inflate.wav'));
+    } catch (_) {}
+  }
+
+  static void inflateRate(double r) {
+    try {
+      _inflate?.setPlaybackRate(r);
+    } catch (_) {}
+  }
+
+  static Future<void> inflateStop() async {
+    final p = _inflate;
+    _inflate = null;
+    if (p == null) return;
+    try {
+      await p.stop();
+      await p.dispose();
+    } catch (_) {}
+  }
 }
