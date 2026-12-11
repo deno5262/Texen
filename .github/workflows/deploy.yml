@@ -54,11 +54,15 @@ jobs:
             flutter create . --platforms=android --project-name texgen --org com.texgen
           fi
           MANIFEST=android/app/src/main/AndroidManifest.xml
-          for P in INTERNET RECORD_AUDIO VIBRATE CAMERA MODIFY_AUDIO_SETTINGS BLUETOOTH_CONNECT SYSTEM_ALERT_WINDOW USE_FULL_SCREEN_INTENT WAKE_LOCK; do
+          for P in INTERNET RECORD_AUDIO VIBRATE CAMERA MODIFY_AUDIO_SETTINGS BLUETOOTH_CONNECT SYSTEM_ALERT_WINDOW USE_FULL_SCREEN_INTENT WAKE_LOCK FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE; do
             if ! grep -q "android.permission.$P" "$MANIFEST"; then
               sed -i "s|<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">|&\n    <uses-permission android:name=\"android.permission.$P\"/>|" "$MANIFEST"
             fi
           done
+          # floating bubble: the overlay plugin needs its service declared in the manifest
+          if ! grep -q "flutter_overlay_window.OverlayService" "$MANIFEST"; then
+            sed -i 's|</application>|    <service android:name="flutter.overlay.window.flutter_overlay_window.OverlayService" android:exported="false" android:foregroundServiceType="specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="floating_chat_bubble"/>\n        </service>\n    </application>|' "$MANIFEST"
+          fi
           # some plugins (flutter_webrtc, ...) are built against an old Android SDK; raise them to 35
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/compilesdk.gradle" <<'GRADLE'
