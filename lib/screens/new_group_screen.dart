@@ -74,7 +74,7 @@ class _NewGroupScreenState extends State<NewGroupScreen> {
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
           child: Align(
               alignment: Alignment.centerLeft,
-              child: Text('${t(context, 'pickMembers')} (${_picked.length})', style: const TextStyle(color: HC.dim))),
+              child: Text('${t(context, 'pickMembers')} (${_picked.length})', style: TextStyle(color: HC.dim))),
         ),
         Expanded(
           child: ListView(children: [

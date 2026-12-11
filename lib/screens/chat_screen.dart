@@ -21,18 +21,84 @@ import '../call_log.dart';
 import '../services/call_service.dart';
 import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
+import '../services/lock_service.dart';
+import 'lock_screens.dart';
 import 'profile_screens.dart';
 
 final _db = Supabase.instance.client;
 
+/// Opens a chat; hidden/locked chats ask for the PIN first.
 class ChatScreen extends StatefulWidget {
   final ConvInfo info;
-  const ChatScreen({super.key, required this.info});
+  final bool preUnlocked;
+  const ChatScreen({super.key, required this.info, this.preUnlocked = false});
   @override
-  State<ChatScreen> createState() => _ChatScreenState();
+  State<ChatScreen> createState() => _ChatGateState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatGateState extends State<ChatScreen> {
+  final _lock = LockService.instance;
+
+  int? _passedEpoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _lock.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    _lock.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final protectedChat = _lock.isProtected(widget.info.id);
+    // A chat that is only hidden and was opened from the hidden screen has already passed the PIN.
+    if (widget.preUnlocked && _passedEpoch == null) _passedEpoch = _lock.lockEpoch;
+    final passed = !protectedChat || _lock.sessionOpen || _passedEpoch == _lock.lockEpoch;
+    if (passed) return ChatBody(info: widget.info);
+    final me = _db.auth.currentUser?.id ?? '';
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.info.title(me)), backgroundColor: Colors.transparent),
+      body: SafeArea(
+        child: Column(children: [
+          const SizedBox(height: 14),
+          Avatar(url: widget.info.avatar(me), name: widget.info.title(me), radius: 38, group: widget.info.isGroup),
+          Expanded(
+            child: PinPad(
+              title: t(context, 'chatLocked'),
+              autoLen: _lock.pinLen,
+              onSubmit: (pin) async {
+                if (_lock.verify(pin)) {
+                  _passedEpoch = _lock.lockEpoch;
+                  _lock.unlock();
+                  return true;
+                }
+                return false;
+              },
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class ChatBody extends StatefulWidget {
+  final ConvInfo info;
+  const ChatBody({super.key, required this.info});
+  @override
+  State<ChatBody> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatBody> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   final List<Map<String, dynamic>> _messages = []; // newest first
@@ -448,7 +514,7 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(t(context, 'emojiHold'), style: const TextStyle(color: HC.dim, fontSize: 12)),
+            Text(t(context, 'emojiHold'), style: TextStyle(color: HC.dim, fontSize: 12)),
             const SizedBox(height: 10),
             Wrap(spacing: 10, runSpacing: 10, alignment: WrapAlignment.center, children: [
               for (final e in _trayEmojis)
@@ -695,7 +761,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           for (final e in options.entries)
             ListTile(
-              leading: const Icon(Icons.alarm, color: HC.cyan),
+              leading: Icon(Icons.alarm, color: HC.cyan),
               title: Text(e.key),
               onTap: () => Navigator.pop(ctx, e.value),
             ),
@@ -788,7 +854,7 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            leading: const Icon(Icons.visibility_off_outlined, color: HC.cyan),
+            leading: Icon(Icons.visibility_off_outlined, color: HC.cyan),
             title: Text(t(context, 'deleteForYou')),
             onTap: () {
               Navigator.pop(ctx);
@@ -797,8 +863,8 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           if (mine)
             ListTile(
-              leading: const Icon(Icons.delete_outline, color: HC.red),
-              title: Text(t(context, 'unsendEveryone'), style: const TextStyle(color: HC.red)),
+              leading: Icon(Icons.delete_outline, color: HC.red),
+              title: Text(t(context, 'unsendEveryone'), style: TextStyle(color: HC.red)),
               onTap: () {
                 Navigator.pop(ctx);
                 _unsend(m);
@@ -818,7 +884,7 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            leading: const Icon(Icons.alarm_add_outlined, color: HC.cyan),
+            leading: Icon(Icons.alarm_add_outlined, color: HC.cyan),
             title: Text(t(context, 'setReminder')),
             onTap: () {
               Navigator.pop(ctx);
@@ -826,7 +892,7 @@ class _ChatScreenState extends State<ChatScreen> {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.push_pin_outlined, color: HC.cyan),
+            leading: Icon(Icons.push_pin_outlined, color: HC.cyan),
             title: Text(t(context, _pinnedId == m['id'] ? 'unpinMessage' : 'pinMessage')),
             onTap: () {
               Navigator.pop(ctx);
@@ -834,7 +900,7 @@ class _ChatScreenState extends State<ChatScreen> {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.forward_to_inbox_outlined, color: HC.cyan),
+            leading: Icon(Icons.forward_to_inbox_outlined, color: HC.cyan),
             title: Text(t(context, 'forward')),
             onTap: () {
               Navigator.pop(ctx);
@@ -843,7 +909,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           if (mine && isText)
             ListTile(
-              leading: const Icon(Icons.edit, color: HC.cyan),
+              leading: Icon(Icons.edit, color: HC.cyan),
               title: Text(t(context, 'edit')),
               onTap: () {
                 Navigator.pop(ctx);
@@ -955,8 +1021,8 @@ class _ChatScreenState extends State<ChatScreen> {
                             child: Container(
                               margin: const EdgeInsets.only(left: 4),
                               padding: const EdgeInsets.all(6),
-                              decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.panel2),
-                              child: const Icon(Icons.add, color: HC.cyan),
+                              decoration: BoxDecoration(shape: BoxShape.circle, color: HC.panel2),
+                              child: Icon(Icons.add, color: HC.cyan),
                             ),
                           ),
                         ]),
@@ -1021,7 +1087,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           if (_info.isGroup) ...[
             ListTile(
-              leading: const Icon(Icons.edit_outlined, color: HC.cyan),
+              leading: Icon(Icons.edit_outlined, color: HC.cyan),
               title: Text(t(context, 'renameGroup')),
               onTap: () async {
                 Navigator.pop(ctx);
@@ -1037,7 +1103,7 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.photo_camera_outlined, color: HC.cyan),
+              leading: Icon(Icons.photo_camera_outlined, color: HC.cyan),
               title: Text(t(context, 'changeGroupPhoto')),
               onTap: () async {
                 Navigator.pop(ctx);
@@ -1068,8 +1134,8 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           if (_info.isGroup)
             ListTile(
-              leading: const Icon(Icons.exit_to_app, color: HC.red),
-              title: Text(t(context, 'leaveGroup'), style: const TextStyle(color: HC.red)),
+              leading: Icon(Icons.exit_to_app, color: HC.red),
+              title: Text(t(context, 'leaveGroup'), style: TextStyle(color: HC.red)),
               onTap: () async {
                 Navigator.pop(ctx);
                 try {
@@ -1190,7 +1256,7 @@ class _ChatScreenState extends State<ChatScreen> {
               border: Border.all(color: HC.border),
             ),
             child: Row(children: [
-              const Icon(Icons.push_pin, color: HC.cyan, size: 16),
+              Icon(Icons.push_pin, color: HC.cyan, size: 16),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(_previewText(_pinnedMsg!),
@@ -1217,9 +1283,9 @@ class _ChatScreenState extends State<ChatScreen> {
               ? Padding(
                   padding: const EdgeInsets.all(12),
                   child: Row(children: [
-                    const Icon(Icons.block, color: HC.red, size: 18),
+                    Icon(Icons.block, color: HC.red, size: 18),
                     const SizedBox(width: 8),
-                    Expanded(child: Text(t(context, 'youBlocked'), style: const TextStyle(color: HC.dim))),
+                    Expanded(child: Text(t(context, 'youBlocked'), style: TextStyle(color: HC.dim))),
                     TextButton(
                       onPressed: () async {
                         final id = _info.other(_me)?['id'] as String?;
@@ -1248,13 +1314,13 @@ class _ChatScreenState extends State<ChatScreen> {
       if (showDay)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 10),
-          child: Text(_dayLabel(created), style: const TextStyle(color: HC.dim, fontSize: 12)),
+          child: Text(_dayLabel(created), style: TextStyle(color: HC.dim, fontSize: 12)),
         ),
       if (selected)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Text(DateFormat('d MMM yyyy, h:mm a').format(created),
-              style: const TextStyle(color: HC.dim, fontSize: 12)),
+              style: TextStyle(color: HC.dim, fontSize: 12)),
         ),
       _bubble(i, vis, m, created, selected),
     ]);
@@ -1307,7 +1373,7 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(title, style: TextStyle(color: missedIn ? HC.red : HC.text, fontWeight: FontWeight.w700, fontSize: 15)),
               const SizedBox(height: 2),
-              Text(sub, style: const TextStyle(color: HC.dim, fontSize: 12)),
+              Text(sub, style: TextStyle(color: HC.dim, fontSize: 12)),
             ]),
           ),
           Icon(c.video ? Icons.videocam_outlined : Icons.call_outlined, color: HC.dim, size: 20),
@@ -1333,9 +1399,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
     Widget content;
     if (deleted) {
-      content = Text(t(context, 'removed'), style: const TextStyle(color: HC.dim, fontStyle: FontStyle.italic));
+      content = Text(t(context, 'removed'), style: TextStyle(color: HC.dim, fontStyle: FontStyle.italic));
     } else if (m['kind'] == 'image') {
-      content = preview ? const Icon(Icons.image, color: HC.dim, size: 48) : _SignedImage(path: m['media_url'] as String);
+      content = preview ? Icon(Icons.image, color: HC.dim, size: 48) : _SignedImage(path: m['media_url'] as String);
     } else if (m['kind'] == 'voice') {
       content = _voiceTile(m, fg);
     } else {
@@ -1427,7 +1493,7 @@ class _ChatScreenState extends State<ChatScreen> {
               padding: const EdgeInsets.only(right: 6),
               child: Text(
                   seenAt != null && !group ? '${t(context, 'seen')} ${DateFormat.jm().format(seenAt)}' : t(context, 'seen'),
-                  style: const TextStyle(color: HC.dim, fontSize: 11)),
+                  style: TextStyle(color: HC.dim, fontSize: 11)),
             ),
           for (final p in seenBy.take(6))
             Padding(
@@ -1441,7 +1507,7 @@ class _ChatScreenState extends State<ChatScreen> {
           Icon(delivered ? Icons.check_circle : Icons.check_circle_outline,
               size: 13, color: delivered ? HC.cyan : HC.dim.withOpacity(0.9)),
           const SizedBox(width: 4),
-          Text(t(context, delivered ? 'delivered' : 'sent'), style: const TextStyle(color: HC.dim, fontSize: 11)),
+          Text(t(context, delivered ? 'delivered' : 'sent'), style: TextStyle(color: HC.dim, fontSize: 11)),
         ]);
       }
     }
@@ -1459,7 +1525,7 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!mine && group && !prevSame)
           Padding(
             padding: const EdgeInsets.only(left: 6, bottom: 2),
-            child: Text(senderName, style: const TextStyle(color: HC.dim, fontSize: 11)),
+            child: Text(senderName, style: TextStyle(color: HC.dim, fontSize: 11)),
           ),
         bubble,
         if (counts.isNotEmpty && !deleted)
@@ -1534,7 +1600,7 @@ class _ChatScreenState extends State<ChatScreen> {
       padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
       decoration: BoxDecoration(
         color: HC.panel,
-        border: const Border(left: BorderSide(color: HC.cyan, width: 3)),
+        border: Border(left: BorderSide(color: HC.cyan, width: 3)),
         borderRadius: BorderRadius.circular(6),
       ),
       child: Row(children: [
@@ -1542,8 +1608,8 @@ class _ChatScreenState extends State<ChatScreen> {
         const SizedBox(width: 8),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: const TextStyle(color: HC.cyan, fontSize: 12, fontWeight: FontWeight.bold)),
-            Text(body, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: HC.dim, fontSize: 13)),
+            Text(title, style: TextStyle(color: HC.cyan, fontSize: 12, fontWeight: FontWeight.bold)),
+            Text(body, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: HC.dim, fontSize: 13)),
           ]),
         ),
         IconButton(icon: const Icon(Icons.close, size: 18), onPressed: onClose),
@@ -1558,14 +1624,14 @@ class _ChatScreenState extends State<ChatScreen> {
       return Padding(
         padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
         child: Row(children: [
-          IconButton(icon: const Icon(Icons.delete_outline, color: HC.red), onPressed: () => _stopRecording(send: false)),
-          const Icon(Icons.fiber_manual_record, color: HC.red, size: 14),
+          IconButton(icon: Icon(Icons.delete_outline, color: HC.red), onPressed: () => _stopRecording(send: false)),
+          Icon(Icons.fiber_manual_record, color: HC.red, size: 14),
           const SizedBox(width: 8),
           Text(_mmss(_recSecs), style: const TextStyle(fontSize: 16)),
           const SizedBox(width: 12),
-          Text(t(context, 'recording'), style: const TextStyle(color: HC.dim)),
+          Text(t(context, 'recording'), style: TextStyle(color: HC.dim)),
           const Spacer(),
-          IconButton(icon: const Icon(Icons.send_rounded, color: HC.cyan), onPressed: () => _stopRecording(send: true)),
+          IconButton(icon: Icon(Icons.send_rounded, color: HC.cyan), onPressed: () => _stopRecording(send: true)),
         ]),
       );
     }
@@ -1590,9 +1656,9 @@ class _ChatScreenState extends State<ChatScreen> {
           hasText
               ? const SizedBox.shrink(key: ValueKey('lead_empty'))
               : Row(key: const ValueKey('lead_btns'), mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(icon: const Icon(Icons.image_outlined, color: HC.cyan), onPressed: _sendImage),
-                  IconButton(icon: const Icon(Icons.mic_none, color: HC.cyan), onPressed: _startRecording),
-                  IconButton(icon: const Icon(Icons.emoji_emotions_outlined, color: HC.cyan), onPressed: _emojiTray),
+                  IconButton(icon: Icon(Icons.image_outlined, color: HC.cyan), onPressed: _sendImage),
+                  IconButton(icon: Icon(Icons.mic_none, color: HC.cyan), onPressed: _startRecording),
+                  IconButton(icon: Icon(Icons.emoji_emotions_outlined, color: HC.cyan), onPressed: _emojiTray),
                 ]),
           Expanded(
             key: _fieldKey,
@@ -1607,12 +1673,12 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
           if (hasText)
-            IconButton(icon: const Icon(Icons.send_rounded, color: HC.cyan), onPressed: _sendText)
+            IconButton(icon: Icon(Icons.send_rounded, color: HC.cyan), onPressed: _sendText)
           else
             GrowEmojiButton(
               emoji: '👍',
               onSend: (sc) => _sendEmoji('👍', sc),
-              child: const Padding(
+              child: Padding(
                 padding: EdgeInsets.all(12),
                 child: Icon(Icons.thumb_up_alt, color: HC.cyan),
               ),

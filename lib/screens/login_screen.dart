@@ -48,10 +48,10 @@ class _LoginScreenState extends State<LoginScreen> {
             children: [
               const Align(alignment: Alignment.centerRight, child: LangToggle()),
               const SizedBox(height: 56),
-              const Icon(Icons.chat_bubble_outline_rounded,
+              Icon(Icons.chat_bubble_outline_rounded,
                   size: 76, color: HC.cyan, shadows: [Shadow(color: HC.cyan, blurRadius: 22)]),
               const SizedBox(height: 14),
-              const Text('TEXTGEN',
+              Text('TEXTGEN',
                   style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: 6, color: HC.text)),
               const SizedBox(height: 32),
               HudPanel(
@@ -62,7 +62,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       Container(width: 8, height: 8, color: HC.cyan),
                       const SizedBox(width: 10),
                       Text(_signUp ? t(context, 'signup') : t(context, 'login'),
-                          style: const TextStyle(color: HC.cyan, fontWeight: FontWeight.bold, fontSize: 16)),
+                          style: TextStyle(color: HC.cyan, fontWeight: FontWeight.bold, fontSize: 16)),
                     ]),
                     const SizedBox(height: 8),
                     Container(height: 1.5, color: HC.cyan.withOpacity(0.5)),
@@ -101,7 +101,7 @@ class _LoginScreenState extends State<LoginScreen> {
               TextButton(
                 onPressed: () => setState(() => _signUp = !_signUp),
                 child: Text(_signUp ? t(context, 'haveAccount') : t(context, 'noAccount'),
-                    style: const TextStyle(color: HC.cyan, fontSize: 16)),
+                    style: TextStyle(color: HC.cyan, fontSize: 16)),
               ),
             ],
           ),

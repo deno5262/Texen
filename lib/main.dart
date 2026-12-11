@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config.dart';
 import 'l10n.dart';
+import 'services/lock_service.dart';
 import 'models.dart';
 import 'screens/chat_screen.dart';
 import 'screens/home_screen.dart';
@@ -24,6 +25,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
   await loadLang();
+  await HC.loadTheme();
+  await LockService.instance.init();
   await Fx.init();
   await PushService.init();
   CallService.navKey = navigatorKey;
@@ -62,6 +65,14 @@ class TextGenApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // the theme id is the key: changing the theme rebuilds the whole app with the new colours
+    return ValueListenableBuilder<String>(
+      valueListenable: HC.themeId,
+      builder: (context, themeId, _) => KeyedSubtree(key: ValueKey(themeId), child: _app()),
+    );
+  }
+
+  Widget _app() {
     return LangScope(
       notifier: langNotifier,
       child: MaterialApp(

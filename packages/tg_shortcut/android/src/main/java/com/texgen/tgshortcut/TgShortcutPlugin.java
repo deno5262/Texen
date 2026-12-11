@@ -4,6 +4,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import java.io.ByteArrayOutputStream;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.Person;
@@ -31,6 +39,19 @@ public class TgShortcutPlugin implements FlutterPlugin, MethodCallHandler {
 
     @Override
     public void onMethodCall(@NonNull MethodCall call, @NonNull Result result) {
+        if ("circle".equals(call.method)) {
+            try {
+                byte[] in = call.argument("icon");
+                String nm = call.argument("name");
+                Bitmap b = makeRound(in, nm == null ? "?" : nm);
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                b.compress(Bitmap.CompressFormat.PNG, 100, bo);
+                result.success(bo.toByteArray());
+            } catch (Throwable t) {
+                result.success(null);
+            }
+            return;
+        }
         if (!"publish".equals(call.method)) {
             result.notImplemented();
             return;
@@ -43,11 +64,8 @@ public class TgShortcutPlugin implements FlutterPlugin, MethodCallHandler {
                 result.success(false);
                 return;
             }
-            Bitmap bmp = null;
-            if (icon != null && icon.length > 0) {
-                bmp = BitmapFactory.decodeByteArray(icon, 0, icon.length);
-            }
-            IconCompat ic = bmp != null ? IconCompat.createWithBitmap(bmp) : null;
+            Bitmap bmp = makeRound(icon, name);
+            IconCompat ic = IconCompat.createWithBitmap(bmp);
 
             Person.Builder pb = new Person.Builder().setName(name).setKey(id).setImportant(true);
             if (ic != null) pb.setIcon(ic);
@@ -69,6 +87,43 @@ public class TgShortcutPlugin implements FlutterPlugin, MethodCallHandler {
         } catch (Throwable t) {
             result.success(false);
         }
+    }
+
+    /** Centre-crops to a square and masks to a circle with a thin cyan ring; no picture -> letter on dark disc. */
+    private static Bitmap makeRound(byte[] data, String name) {
+        final int size = 192;
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Bitmap src = null;
+        if (data != null && data.length > 0) src = BitmapFactory.decodeByteArray(data, 0, data.length);
+        if (src != null) {
+            int side = Math.min(src.getWidth(), src.getHeight());
+            Rect from = new Rect((src.getWidth() - side) / 2, (src.getHeight() - side) / 2,
+                    (src.getWidth() + side) / 2, (src.getHeight() + side) / 2);
+            RectF to = new RectF(0, 0, size, size);
+            c.drawARGB(0, 0, 0, 0);
+            p.setColor(0xFF000000);
+            c.drawOval(to, p);
+            p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+            c.drawBitmap(src, from, to, p);
+            p.setXfermode(null);
+        } else {
+            p.setColor(0xFF0C1626);
+            c.drawCircle(size / 2f, size / 2f, size / 2f, p);
+            p.setColor(0xFF4DD0FF);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            p.setTextSize(size * 0.5f);
+            String l = (name == null || name.isEmpty()) ? "?" : name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase();
+            c.drawText(l, size / 2f, size / 2f - (p.descent() + p.ascent()) / 2f, p);
+        }
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(6);
+        ring.setColor(0xFF4DD0FF);
+        c.drawCircle(size / 2f, size / 2f, size / 2f - 3, ring);
+        return out;
     }
 
     @Override

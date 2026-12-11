@@ -7,6 +7,7 @@ import '../services/fx.dart';
 import '../services/local_cache.dart';
 import '../services/push_service.dart';
 import '../widgets/hud.dart';
+import 'lock_screens.dart';
 import 'profile_screens.dart';
 
 final _db = Supabase.instance.client;
@@ -134,7 +135,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 value: _p['show_typing_name'] == true,
                 onChanged: (v) => _update({'show_typing_name': v}),
               ),
-              const Divider(color: HC.border),
+              Divider(color: HC.border),
               SwitchListTile(
                 activeColor: HC.cyan,
                 title: Text(t(context, 'bubbles')),
@@ -150,19 +151,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   }
                 },
               ),
-              const Divider(color: HC.border),
+              Divider(color: HC.border),
               ListTile(
-                leading: const Icon(Icons.notifications_outlined, color: HC.cyan),
+                leading: Icon(Icons.notifications_outlined, color: HC.cyan),
                 title: Text(t(context, 'notifPreview')),
-                subtitle: Text(_previewLabel(), style: const TextStyle(color: HC.dim)),
+                subtitle: Text(_previewLabel(), style: TextStyle(color: HC.dim)),
                 onTap: _pickPreview,
               ),
               ListTile(
-                leading: const Icon(Icons.notification_important_outlined, color: HC.cyan),
+                leading: Icon(Icons.notification_important_outlined, color: HC.cyan),
                 title: Text(t(context, 'notifCheck')),
                 onTap: _notifCheck,
               ),
-              const Divider(color: HC.border),
+              Divider(color: HC.border),
               SwitchListTile(
                 activeColor: HC.cyan,
                 title: Text(t(context, 'typingSound')),
@@ -203,10 +204,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: Text(t(context, 'language')),
                 trailing: const LangToggle(),
               ),
-              const Divider(color: HC.border),
               ListTile(
-                leading: const Icon(Icons.logout, color: HC.red),
-                title: Text(t(context, 'logout'), style: const TextStyle(color: HC.red)),
+                leading: Icon(Icons.lock_outline, color: HC.cyan),
+                title: Text(t(context, 'chatLock')),
+                trailing: Icon(Icons.chevron_right, color: HC.dim),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LockSettingsScreen())),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                child: Text(t(context, 'theme'), style: TextStyle(color: HC.dim, fontWeight: FontWeight.w600)),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(children: [
+                  for (final p in [HudPalette.cyan, HudPalette.love_])
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => HC.setTheme(p.id),
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          height: 92,
+                          alignment: Alignment.bottomCenter,
+                          padding: const EdgeInsets.only(bottom: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            gradient: LinearGradient(
+                                begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [p.bgTop, p.bg]),
+                            border: Border.all(color: HC.p.id == p.id ? p.accent : p.border, width: HC.p.id == p.id ? 2.5 : 1),
+                          ),
+                          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                            Icon(p.id == 'love' ? Icons.favorite : Icons.grid_4x4, color: p.accent, size: 18),
+                            const SizedBox(width: 6),
+                            Text(t(context, p.id == 'love' ? 'themeLove' : 'themeCyan'),
+                                style: TextStyle(color: p.text, fontSize: 13, fontWeight: FontWeight.w600)),
+                          ]),
+                        ),
+                      ),
+                    ),
+                ]),
+              ),
+              Divider(color: HC.border),
+              ListTile(
+                leading: Icon(Icons.logout, color: HC.red),
+                title: Text(t(context, 'logout'), style: TextStyle(color: HC.red)),
                 onTap: () async {
                   await PushService.unregister();
                   await LocalCache.clearAll();

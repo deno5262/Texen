@@ -9,6 +9,8 @@ import '../models.dart';
 import '../services/chat_list_repo.dart';
 import '../services/fx.dart';
 import '../services/local_cache.dart';
+import '../services/lock_service.dart';
+import 'lock_screens.dart';
 import '../services/presence_service.dart';
 import '../widgets/hud.dart';
 import 'chat_screen.dart';
@@ -47,6 +49,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _load();
     _loadExtras();
     PresenceService.instance.addListener(_onPresence);
+    LockService.instance.addListener(_onPresence);
     _ch = _db
         .channel('home-feed')
         .onPostgresChanges(
@@ -79,6 +82,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     PresenceService.instance.removeListener(_onPresence);
+    LockService.instance.removeListener(_onPresence);
     if (_ch != null) _db.removeChannel(_ch!);
     _searchCtl.dispose();
     super.dispose();
@@ -214,22 +218,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            leading: const Icon(Icons.photo_camera_outlined, color: HC.cyan),
+            leading: Icon(Icons.photo_camera_outlined, color: HC.cyan),
             title: Text(t(context, 'takePhoto')),
             onTap: () => Navigator.pop(ctx, [ImageSource.camera, false]),
           ),
           ListTile(
-            leading: const Icon(Icons.photo_library_outlined, color: HC.cyan),
+            leading: Icon(Icons.photo_library_outlined, color: HC.cyan),
             title: Text(t(context, 'pickPhoto')),
             onTap: () => Navigator.pop(ctx, [ImageSource.gallery, false]),
           ),
           ListTile(
-            leading: const Icon(Icons.videocam_outlined, color: HC.cyan),
+            leading: Icon(Icons.videocam_outlined, color: HC.cyan),
             title: Text(t(context, 'recordVideo')),
             onTap: () => Navigator.pop(ctx, [ImageSource.camera, true]),
           ),
           ListTile(
-            leading: const Icon(Icons.video_library_outlined, color: HC.cyan),
+            leading: Icon(Icons.video_library_outlined, color: HC.cyan),
             title: Text(t(context, 'pickVideo')),
             onTap: () => Navigator.pop(ctx, [ImageSource.gallery, true]),
           ),
@@ -292,7 +296,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 Expanded(child: Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
               ]),
             ),
-            const Divider(color: HC.border),
+            Divider(color: HC.border),
             item(c.pinned ? Icons.push_pin : Icons.push_pin_outlined, t(context, c.pinned ? 'unpin' : 'pin'), () async {
               await ChatListRepo.setPref(c.info.id, {'pinned': !c.pinned});
               _load();
@@ -301,6 +305,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 t(context, c.archived ? 'unarchive' : 'archive'), () async {
               await ChatListRepo.setPref(c.info.id, {'archived': !c.archived});
               _load();
+            }),
+            item(LockService.instance.isLocked(c.info.id) ? Icons.lock_open : Icons.lock_outline,
+                t(context, LockService.instance.isLocked(c.info.id) ? 'unlockChat' : 'lockChat'), () async {
+              final lock = LockService.instance;
+              if (!await ensurePin(context)) return;
+              if (lock.isLocked(c.info.id) && !lock.sessionOpen && !await askPin(context)) return;
+              await lock.setLocked(c.info.id, !lock.isLocked(c.info.id));
+            }),
+            item(Icons.visibility_off_outlined, t(context, 'hideChat'), () async {
+              if (!await ensurePin(context)) return;
+              await LockService.instance.setHidden(c.info.id, true);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'hiddenDone'))));
+              }
             }),
             item(c.muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
                 t(context, c.muted ? 'unmute' : 'mute'), () async {
@@ -370,7 +388,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t(context, 'cancel'))),
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text(t(context, 'delete'), style: const TextStyle(color: HC.red))),
+              child: Text(t(context, 'delete'), style: TextStyle(color: HC.red))),
         ],
       ),
     );
@@ -408,14 +426,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               icon: Badge(
                   isLabelVisible: _chats.any((c) => c.unread > 0 && !c.archived),
                   child: const Icon(Icons.chat_bubble_outline)),
-              selectedIcon: const Icon(Icons.chat_bubble, color: HC.cyan),
+              selectedIcon: Icon(Icons.chat_bubble, color: HC.cyan),
               label: t(context, 'chats')),
           NavigationDestination(
               icon: const Icon(Icons.people_outline),
-              selectedIcon: const Icon(Icons.people, color: HC.cyan),
+              selectedIcon: Icon(Icons.people, color: HC.cyan),
               label: t(context, 'people')),
           NavigationDestination(
-              icon: const Icon(Icons.menu), selectedIcon: const Icon(Icons.menu, color: HC.cyan), label: t(context, 'menu')),
+              icon: const Icon(Icons.menu), selectedIcon: Icon(Icons.menu, color: HC.cyan), label: t(context, 'menu')),
         ],
       ),
     );
@@ -441,13 +459,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  bool _isHidden(ChatPreview c) => LockService.instance.hasPin && LockService.instance.isHidden(c.info.id);
+
   Widget _chatsTab() {
     final q = _query.trim().toLowerCase();
     final visible = [
       for (final c in _chats)
-        if (!c.archived && (q.isEmpty || c.info.title(_me).toLowerCase().contains(q))) c
+        if (!c.archived && !_isHidden(c) && (q.isEmpty || c.info.title(_me).toLowerCase().contains(q))) c
     ];
-    final archivedCount = _chats.where((c) => c.archived).length;
+    final archivedCount = _chats.where((c) => c.archived && !_isHidden(c)).length;
     final peopleMatches = q.length < 2
         ? <Map<String, dynamic>>[]
         : [
@@ -469,8 +489,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           controller: _searchCtl,
           hint: t(context, 'search'),
           pill: true,
-          prefix: const Icon(Icons.search, color: HC.dim),
-          onChanged: (v) => setState(() => _query = v),
+          prefix: Icon(Icons.search, color: HC.dim),
+          onChanged: (v) {
+            final lock = LockService.instance;
+            if (lock.hasPin && v.length == lock.pinLen && lock.verify(v)) {
+              _searchCtl.clear();
+              lock.unlock();
+              setState(() => _query = '');
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const HiddenChatsScreen()));
+              return;
+            }
+            setState(() => _query = v);
+          },
         ),
       ),
       Expanded(
@@ -487,7 +517,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     if (q.isEmpty) _storiesRow(),
                     if (archivedCount > 0 && q.isEmpty)
                       ListTile(
-                        leading: const CircleAvatar(
+                        leading: CircleAvatar(
                             radius: 26, backgroundColor: HC.panel2, child: Icon(Icons.archive_outlined, color: HC.dim)),
                         title: Text('${t(context, 'archived')} ($archivedCount)'),
                         onTap: () async {
@@ -501,13 +531,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         padding: const EdgeInsets.all(48),
                         child: Center(
                             child: Text(t(context, q.isEmpty ? 'noChats' : 'noResults'),
-                                style: const TextStyle(color: HC.dim))),
+                                style: TextStyle(color: HC.dim))),
                       ),
                     for (final c in visible) _tile(c),
                     if (peopleMatches.isNotEmpty) ...[
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                        child: Text(t(context, 'people'), style: const TextStyle(color: HC.dim)),
+                        child: Text(t(context, 'people'), style: TextStyle(color: HC.dim)),
                       ),
                       for (final p in peopleMatches)
                         ListTile(
@@ -528,26 +558,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final myIndex = _stories.indexWhere((g) => g.userId == _me);
     final myNote = _meProfile != null && noteActive(_meProfile!) ? _meProfile!['note'] as String : null;
     final byId = <String, Map<String, dynamic>>{for (final p in _people) p['id'] as String: p};
-    final order = <String>[];
-    for (final g in _stories) {
-      if (g.userId != _me) {
-        order.add(g.userId);
-        byId.putIfAbsent(g.userId, () => g.user);
-      }
-    }
-    for (final p in _people) {
-      if (noteActive(p) && !order.contains(p['id'])) order.add(p['id'] as String);
-    }
+    // closeness = how much we talk (recent message count in our 1-to-1 chat)
+    final close = <String, int>{};
+    final hiddenDm = <String>{};
     for (final c in _chats) {
       if (c.info.isGroup) continue;
       final o = c.info.other(_me);
       if (o == null) continue;
       final id = o['id'] as String;
-      if (PresenceService.instance.isOnline(id) && !order.contains(id)) {
-        order.add(id);
-        byId.putIfAbsent(id, () => o);
+      close[id] = c.score;
+      byId.putIfAbsent(id, () => o);
+      if (_isHidden(c)) hiddenDm.add(id);
+    }
+    int byClose(String a, String b) => (close[b] ?? 0).compareTo(close[a] ?? 0);
+    final holders = <String>{};
+    for (final g in _stories) {
+      if (g.userId != _me) {
+        holders.add(g.userId);
+        byId.putIfAbsent(g.userId, () => g.user);
       }
     }
+    for (final p in _people) {
+      if (noteActive(p) && p['id'] != _me) holders.add(p['id'] as String);
+    }
+    final order = holders.toList()..sort(byClose);
+    final active = <String>[
+      for (final id in close.keys)
+        if (!holders.contains(id) && !hiddenDm.contains(id) && PresenceService.instance.isOnline(id)) id
+    ]..sort(byClose);
+    order.addAll(active);
     return SizedBox(
       height: 148,
       child: ListView(
@@ -624,10 +663,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: ring
               ? Container(
                   padding: const EdgeInsets.all(2.5),
-                  decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
                   child: Container(
                     padding: const EdgeInsets.all(2),
-                    decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.bg),
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: HC.bg),
                     child: avatar,
                   ),
                 )
@@ -670,7 +709,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 color: HC.cyan,
                 border: Border.all(color: HC.bg, width: 2),
               ),
-              child: const Icon(Icons.add, size: 15, color: HC.onCyan),
+              child: Icon(Icons.add, size: 15, color: HC.onCyan),
             ),
           ),
         ),
@@ -702,6 +741,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final lastMine = c.last != null && c.last!['sender_id'] == _me;
     final seen = lastMine && !c.info.isGroup && c.otherReadAt != null && c.last != null &&
         !c.otherReadAt!.isBefore(DateTime.parse(c.last!['created_at'] as String));
+    final locked = LockService.instance.hasPin && LockService.instance.isLocked(c.info.id);
     return ListTile(
       leading: Avatar(
           url: c.info.avatar(_me),
@@ -716,12 +756,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontWeight: unread ? FontWeight.w800 : FontWeight.w600)),
         ),
-        if (c.pinned) const Padding(padding: EdgeInsets.only(left: 6), child: Icon(Icons.push_pin, size: 13, color: HC.dim)),
+        if (locked) Padding(padding: const EdgeInsets.only(left: 6), child: Icon(Icons.lock, size: 13, color: HC.cyan)),
+        if (c.pinned) Padding(padding: EdgeInsets.only(left: 6), child: Icon(Icons.push_pin, size: 13, color: HC.dim)),
         if (c.muted)
-          const Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.notifications_off, size: 13, color: HC.dim)),
+          Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.notifications_off, size: 13, color: HC.dim)),
       ]),
-      subtitle: typing != null
-          ? Text(typing, style: const TextStyle(color: HC.cyan, fontStyle: FontStyle.italic))
+      subtitle: locked
+          ? Text(t(context, 'chatLocked'), style: TextStyle(color: HC.dim, fontStyle: FontStyle.italic))
+          : typing != null
+          ? Text(typing, style: TextStyle(color: HC.cyan, fontStyle: FontStyle.italic))
           : Text(
               '${_subtitle(c)}${c.last == null ? '' : ' · ${DateFormat.jm().format(c.lastTime!)}'}',
               maxLines: 1,
@@ -731,7 +774,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? Container(
               width: 12,
               height: 12,
-              decoration: const BoxDecoration(color: HC.cyan, shape: BoxShape.circle),
+              decoration: BoxDecoration(color: HC.cyan, shape: BoxShape.circle),
             )
           : (seen
               ? Avatar(
@@ -755,7 +798,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _header(t(context, 'people')),
       Expanded(
         child: sorted.isEmpty
-            ? Center(child: Text(t(context, 'noOne'), style: const TextStyle(color: HC.dim)))
+            ? Center(child: Text(t(context, 'noOne'), style: TextStyle(color: HC.dim)))
             : ListView(children: [
                 for (final p in sorted)
                   ListTile(
@@ -793,12 +836,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 radius: 26),
             title: Text((_meProfile?['display_name'] as String?) ?? '',
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            subtitle: Text(t(context, 'editProfile'), style: const TextStyle(color: HC.dim)),
+            subtitle: Text(t(context, 'editProfile'), style: TextStyle(color: HC.dim)),
             onTap: _openMyProfile,
           ),
-          const Divider(color: HC.border),
+          Divider(color: HC.border),
           ListTile(
-            leading: const Icon(Icons.settings_outlined, color: HC.cyan),
+            leading: Icon(Icons.settings_outlined, color: HC.cyan),
             title: Text(t(context, 'settings')),
             onTap: () async {
               await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
@@ -806,7 +849,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.archive_outlined, color: HC.cyan),
+            leading: Icon(Icons.lock_outline, color: HC.cyan),
+            title: Text(t(context, 'chatLock')),
+            onTap: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const LockSettingsScreen()));
+              if (mounted) setState(() {});
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.archive_outlined, color: HC.cyan),
             title: Text(t(context, 'archived')),
             onTap: () async {
               await Navigator.push(context, MaterialPageRoute(builder: (_) => ArchivedScreen(onOpen: _open)));
@@ -814,15 +865,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.group_add_outlined, color: HC.cyan),
+            leading: Icon(Icons.group_add_outlined, color: HC.cyan),
             title: Text(t(context, 'newGroup')),
             onTap: () => _newGroup(),
           ),
           if (blockedUsers.isNotEmpty) ...[
-            const Divider(color: HC.border),
+            Divider(color: HC.border),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text(t(context, 'youBlocked'), style: const TextStyle(color: HC.dim)),
+              child: Text(t(context, 'youBlocked'), style: TextStyle(color: HC.dim)),
             ),
             for (final id in blockedUsers)
               Builder(builder: (_) {
@@ -868,7 +919,7 @@ class _ArchivedScreenState extends State<ArchivedScreen> {
   Future<void> _load() async {
     try {
       final all = await ChatListRepo.load();
-      if (mounted) setState(() { _list = all.where((c) => c.archived).toList(); _loading = false; });
+      if (mounted) setState(() { _list = all.where((c) => c.archived && !(LockService.instance.hasPin && LockService.instance.isHidden(c.info.id))).toList(); _loading = false; });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -881,14 +932,14 @@ class _ArchivedScreenState extends State<ArchivedScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _list.isEmpty
-              ? Center(child: Text(t(context, 'noChats'), style: const TextStyle(color: HC.dim)))
+              ? Center(child: Text(t(context, 'noChats'), style: TextStyle(color: HC.dim)))
               : ListView(children: [
                   for (final c in _list)
                     ListTile(
                       leading: Avatar(url: c.info.avatar(_me), name: c.info.title(_me), radius: 26, group: c.info.isGroup),
                       title: Text(c.info.title(_me)),
                       trailing: IconButton(
-                        icon: const Icon(Icons.unarchive_outlined, color: HC.cyan),
+                        icon: Icon(Icons.unarchive_outlined, color: HC.cyan),
                         tooltip: t(context, 'unarchive'),
                         onPressed: () async {
                           await ChatListRepo.setPref(c.info.id, {'archived': false});

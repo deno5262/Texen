@@ -10,6 +10,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config.dart';
+import 'lock_service.dart';
 import 'bubble_service.dart';
 
 import '../firebase_options.dart';
@@ -110,18 +111,32 @@ Future<void> _showCall(Map<String, dynamic> d) async {
 Future<void> _showFromData(Map<String, dynamic> d) async {
   if (d['type'] == 'call') return _showCall(d);
   final conv = (d['conversation_id'] as String?) ?? '';
-  final title = (d['title'] as String?) ?? 'TextGen';
+  var title = (d['title'] as String?) ?? 'TextGen';
   final body = (d['body'] as String?) ?? '';
-  final senderName = (d['sender'] as String?) ?? title;
-  final text = (d['text'] as String?) ?? body;
+  var senderName = (d['sender'] as String?) ?? title;
+  var text = (d['text'] as String?) ?? body;
+  // chats the user hid or locked: no message text on the lock screen
+  var shownBody = body;
+  final protectedChat = conv.isNotEmpty && await LockService.notificationShouldBeHidden(conv);
+  if (protectedChat) {
+    text = '🔒 New message';
+    shownBody = text;
+    title = 'TextGen';
+    senderName = 'TextGen';
+  }
   final isGroup = d['is_group'] == '1' || d['is_group'] == 'true';
   ByteArrayAndroidIcon? icon;
   Uint8List? avatarBytes;
-  final avatar = d['avatar'] as String?;
+  final avatar = protectedChat ? null : d['avatar'] as String?;
   if (avatar != null && avatar.isNotEmpty) {
     avatarBytes = await _download(avatar);
-    if (avatarBytes != null) icon = ByteArrayAndroidIcon(avatarBytes);
   }
+  // round, ringed picture (letter on a dark disc when there is no photo)
+  try {
+    final round = await _shortcutCh.invokeMethod<Uint8List>('circle', {'icon': avatarBytes, 'name': senderName});
+    if (round != null) avatarBytes = round;
+  } catch (_) {}
+  if (avatarBytes != null) icon = ByteArrayAndroidIcon(avatarBytes);
   // a conversation shortcut makes Android show the sender's picture on the left, even when collapsed
   var shortcutOk = false;
   if (conv.isNotEmpty) {
@@ -145,7 +160,7 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
   await _local.show(
     conv.hashCode & 0x7fffffff,
     title,
-    body,
+    shownBody,
     NotificationDetails(
       android: AndroidNotificationDetails(
         _channelId,

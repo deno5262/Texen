@@ -80,11 +80,11 @@ class _MyProfileScreenState extends State<MyProfileScreen> {
               ),
               const SizedBox(height: 8),
               Center(child: Text(name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
-              Center(child: Text(_db.auth.currentUser?.email ?? '', style: const TextStyle(color: HC.dim))),
+              Center(child: Text(_db.auth.currentUser?.email ?? '', style: TextStyle(color: HC.dim))),
               const SizedBox(height: 8),
-              const Divider(color: HC.border),
+              Divider(color: HC.border),
               ListTile(
-                leading: const Icon(Icons.image_outlined, color: HC.cyan),
+                leading: Icon(Icons.image_outlined, color: HC.cyan),
                 title: Text(t(context, 'changeBanner')),
                 onTap: () async {
                   try {
@@ -96,7 +96,7 @@ class _MyProfileScreenState extends State<MyProfileScreen> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.person_outline, color: HC.cyan),
+                leading: Icon(Icons.person_outline, color: HC.cyan),
                 title: Text(t(context, 'nameLabel')),
                 subtitle: Text(name),
                 onTap: () async {
@@ -106,9 +106,9 @@ class _MyProfileScreenState extends State<MyProfileScreen> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.info_outline, color: HC.cyan),
+                leading: Icon(Icons.info_outline, color: HC.cyan),
                 title: Text(t(context, 'bio')),
-                subtitle: Text(bio.isEmpty ? t(context, 'bioHint') : bio, style: const TextStyle(color: HC.dim)),
+                subtitle: Text(bio.isEmpty ? t(context, 'bioHint') : bio, style: TextStyle(color: HC.dim)),
                 onTap: () async {
                   final v = await promptText(context,
                       title: t(context, 'bio'), initial: bio, hint: t(context, 'bioHint'), maxLength: 160, multiline: true);
@@ -116,9 +116,9 @@ class _MyProfileScreenState extends State<MyProfileScreen> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.sticky_note_2_outlined, color: HC.cyan),
+                leading: Icon(Icons.sticky_note_2_outlined, color: HC.cyan),
                 title: Text(t(context, 'note')),
-                subtitle: Text(hasNote ? _p['note'] as String : t(context, 'noteHint'), style: const TextStyle(color: HC.dim)),
+                subtitle: Text(hasNote ? _p['note'] as String : t(context, 'noteHint'), style: TextStyle(color: HC.dim)),
                 trailing: hasNote
                     ? IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => _update({'note': null, 'note_at': null}))
                     : null,

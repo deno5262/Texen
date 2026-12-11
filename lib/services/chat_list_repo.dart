@@ -10,6 +10,9 @@ class ChatPreview {
   final Map<String, dynamic> prefs;
   final DateTime? otherReadAt; // for 1-to-1 chats: when the other person last read
 
+  /// How much we talk (recent message count) – used to order the stories row.
+  int score = 0;
+
   ChatPreview(this.info, this.last, this.unread, this.prefs, this.otherReadAt);
 
   bool get pinned => prefs['pinned'] == true;
@@ -37,9 +40,10 @@ class ChatListRepo {
         'unread': c.unread,
         'prefs': c.prefs,
         'other_read': c.otherReadAt?.toIso8601String(),
+        'score': c.score,
       };
 
-  static ChatPreview _fromJson(Map<String, dynamic> j) => ChatPreview(
+  static ChatPreview _fromJson(Map<String, dynamic> j) => (ChatPreview(
         ConvInfo(
           id: j['id'] as String,
           isGroup: j['is_group'] == true,
@@ -51,7 +55,7 @@ class ChatListRepo {
         (j['unread'] as num?)?.toInt() ?? 0,
         Map<String, dynamic>.from((j['prefs'] ?? {}) as Map),
         j['other_read'] == null ? null : DateTime.parse(j['other_read'] as String),
-      );
+      ))..score = (j['score'] as num?)?.toInt() ?? 0;
 
   /// Last list seen on this phone (shown instantly while the fresh one loads).
   static Future<List<ChatPreview>?> loadCached() async {
@@ -103,8 +107,10 @@ class ChatListRepo {
     }
     final lastBy = <String, Map<String, dynamic>>{};
     final unreadBy = <String, int>{};
+    final scoreBy = <String, int>{};
     for (final m in msgs) {
       final cid = m['conversation_id'] as String;
+      scoreBy[cid] = (scoreBy[cid] ?? 0) + 1;
       lastBy.putIfAbsent(cid, () => Map<String, dynamic>.from(m));
       if (m['sender_id'] != me && DateTime.parse(m['created_at'] as String).isAfter(readAt[cid]!)) {
         unreadBy[cid] = (unreadBy[cid] ?? 0) + 1;
@@ -124,7 +130,7 @@ class ChatListRepo {
           unreadBy[c['id']] ?? 0,
           prefsBy[c['id']] ?? {},
           otherRead[c['id']],
-        ),
+        )..score = scoreBy[c['id']] ?? 0,
     ];
     list.sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;

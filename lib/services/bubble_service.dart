@@ -12,6 +12,7 @@ class BubbleService {
   static Future<bool> isOn() async {
     try {
       final p = await SharedPreferences.getInstance();
+      await p.reload(); // this may run in the push isolate, with an old cache
       return p.getBool(_key) ?? false;
     } catch (_) {
       return false;

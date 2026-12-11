@@ -109,7 +109,7 @@ class ProfileHeader extends StatelessWidget {
             width: double.infinity,
             decoration: BoxDecoration(
               color: HC.panel,
-              border: const Border(bottom: BorderSide(color: HC.border)),
+              border: Border(bottom: BorderSide(color: HC.border)),
               image: (bannerUrl != null && bannerUrl!.isNotEmpty)
                   ? DecorationImage(image: NetworkImage(bannerUrl!), fit: BoxFit.cover)
                   : null,
@@ -140,7 +140,7 @@ class ProfileHeader extends StatelessWidget {
               child: Stack(children: [
                 Container(
                   padding: const EdgeInsets.all(3),
-                  decoration: const BoxDecoration(shape: BoxShape.circle, color: HC.bg),
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: HC.bg),
                   child: Avatar(url: avatarUrl, name: name, radius: 46, group: group),
                 ),
                 if (onAvatar != null)
@@ -150,7 +150,7 @@ class ProfileHeader extends StatelessWidget {
                     child: CircleAvatar(
                         radius: 15,
                         backgroundColor: HC.cyan,
-                        child: const Icon(Icons.camera_alt, size: 16, color: HC.onCyan)),
+                        child: Icon(Icons.camera_alt, size: 16, color: HC.onCyan)),
                   ),
               ]),
             ),
@@ -218,7 +218,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 child: Text(Nick.of(p), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
               ),
               if (Nick.map[widget.userId] != null)
-                Center(child: Text(p['display_name'] as String, style: const TextStyle(color: HC.dim))),
+                Center(child: Text(p['display_name'] as String, style: TextStyle(color: HC.dim))),
               const SizedBox(height: 10),
               if (noteActive(p))
                 Center(
@@ -241,16 +241,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   style: TextStyle(color: ((p['bio'] as String?)?.isNotEmpty ?? false) ? HC.text : HC.dim),
                 ),
               ),
-              const Divider(color: HC.border),
+              Divider(color: HC.border),
               ListTile(
-                leading: const Icon(Icons.badge_outlined, color: HC.cyan),
+                leading: Icon(Icons.badge_outlined, color: HC.cyan),
                 title: Text(t(context, 'setNickname')),
                 subtitle: Nick.map[widget.userId] == null ? null : Text(Nick.map[widget.userId]!),
                 onTap: _nickname,
               ),
               ListTile(
                 leading: Icon(_blocked ? Icons.lock_open : Icons.block, color: HC.red),
-                title: Text(t(context, _blocked ? 'unblock' : 'block'), style: const TextStyle(color: HC.red)),
+                title: Text(t(context, _blocked ? 'unblock' : 'block'), style: TextStyle(color: HC.red)),
                 onTap: () async {
                   await ChatListRepo.setBlock(widget.userId, blocked: !_blocked);
                   _load();
@@ -319,9 +319,9 @@ Future<bool> showNoteSheet(BuildContext context, Map<String, dynamic> owner) asy
               const SizedBox(height: 14),
               if (mine) ...[
                 Text('${t(ctx, 'noteReactions')} (${reactions.length})',
-                    style: const TextStyle(color: HC.dim, fontWeight: FontWeight.w600)),
+                    style: TextStyle(color: HC.dim, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
-                if (reactions.isEmpty) Text(t(ctx, 'noteNoReactions'), style: const TextStyle(color: HC.dim)),
+                if (reactions.isEmpty) Text(t(ctx, 'noteNoReactions'), style: TextStyle(color: HC.dim)),
                 for (final r in reactions)
                   Builder(builder: (_) {
                     final p = Map<String, dynamic>.from((r['profiles'] ?? {}) as Map);
@@ -348,8 +348,8 @@ Future<bool> showNoteSheet(BuildContext context, Map<String, dynamic> owner) asy
                   const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton.icon(
-                      icon: const Icon(Icons.delete_outline, color: HC.red),
-                      label: Text(t(ctx, 'noteDelete'), style: const TextStyle(color: HC.red)),
+                      icon: Icon(Icons.delete_outline, color: HC.red),
+                      label: Text(t(ctx, 'noteDelete'), style: TextStyle(color: HC.red)),
                       onPressed: () async {
                         try {
                           await _db.from('profiles').update({'note': null, 'note_at': null}).eq('id', me);
@@ -396,7 +396,7 @@ Future<bool> showNoteSheet(BuildContext context, Map<String, dynamic> owner) asy
                     child: HudField(controller: reply, hint: t(ctx, 'noteReplyHint'), pill: true),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.send_rounded, color: HC.cyan),
+                    icon: Icon(Icons.send_rounded, color: HC.cyan),
                     onPressed: () async {
                       final txt = reply.text.trim();
                       if (txt.isEmpty) return;

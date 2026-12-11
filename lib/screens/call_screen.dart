@@ -404,7 +404,7 @@ class _CallScreenState extends State<CallScreen> {
                 const SizedBox(height: 22),
                 Text(widget.peerName, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 8),
-                Text(_status, style: const TextStyle(color: HC.cyan, fontSize: 16)),
+                Text(_status, style: TextStyle(color: HC.cyan, fontSize: 16)),
               ]),
             ),
           if (showVideo)
@@ -417,7 +417,7 @@ class _CallScreenState extends State<CallScreen> {
                   padding: const EdgeInsets.all(14),
                   child: Column(children: [
                     Text(widget.peerName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, shadows: [Shadow(blurRadius: 6)])),
-                    Text(_status, style: const TextStyle(color: HC.cyan, shadows: [Shadow(blurRadius: 6)])),
+                    Text(_status, style: TextStyle(color: HC.cyan, shadows: [Shadow(blurRadius: 6)])),
                   ]),
                 ),
               ),
@@ -445,12 +445,12 @@ class _CallScreenState extends State<CallScreen> {
                         Column(mainAxisSize: MainAxisSize.min, children: [
                           _round(Icons.call_end, _decline, bg: const Color(0xFFE53935), size: 70),
                           const SizedBox(height: 6),
-                          Text(t(context, 'decline'), style: const TextStyle(color: HC.dim)),
+                          Text(t(context, 'decline'), style: TextStyle(color: HC.dim)),
                         ]),
                         Column(mainAxisSize: MainAxisSize.min, children: [
                           _round(widget.video ? Icons.videocam : Icons.call, _accept, bg: const Color(0xFF2E7D32), size: 70),
                           const SizedBox(height: 6),
-                          Text(t(context, 'accept'), style: const TextStyle(color: HC.dim)),
+                          Text(t(context, 'accept'), style: TextStyle(color: HC.dim)),
                         ]),
                       ])
                     : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [

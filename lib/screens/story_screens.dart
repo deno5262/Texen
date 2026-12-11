@@ -139,7 +139,7 @@ class _StoryComposeScreenState extends State<StoryComposeScreen> {
           child: widget.video
               ? (v != null && v.value.isInitialized
                   ? Center(child: AspectRatio(aspectRatio: v.value.aspectRatio, child: VideoPlayer(v)))
-                  : const Center(child: CircularProgressIndicator(color: HC.cyan)))
+                  : Center(child: CircularProgressIndicator(color: HC.cyan)))
               : Image.file(File(widget.file.path), fit: BoxFit.contain),
         ),
         SafeArea(
@@ -178,7 +178,7 @@ class _StoryComposeScreenState extends State<StoryComposeScreen> {
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
-                    child: Text(_error!, style: const TextStyle(color: HC.red)),
+                    child: Text(_error!, style: TextStyle(color: HC.red)),
                   ),
                 const SizedBox(height: 12),
                 SizedBox(
@@ -461,7 +461,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
             padding: const EdgeInsets.all(14),
             child: Text('👁 ${views.length}   ❤️ ${likes.length}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           ),
-          if (views.isEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(t(context, 'sNoViews'), style: const TextStyle(color: HC.dim))),
+          if (views.isEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(t(context, 'sNoViews'), style: TextStyle(color: HC.dim))),
           for (final v in views)
             Builder(builder: (_) {
               final p = Map<String, dynamic>.from((v['profiles'] ?? {}) as Map);
@@ -481,7 +481,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     if (story['media_type'] == 'video') {
       final v = _video;
       if (v == null || !v.value.isInitialized) {
-        return const Center(child: CircularProgressIndicator(color: HC.cyan));
+        return Center(child: CircularProgressIndicator(color: HC.cyan));
       }
       return Center(child: AspectRatio(aspectRatio: v.value.aspectRatio, child: VideoPlayer(v)));
     }
@@ -490,8 +490,8 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
       fit: BoxFit.contain,
       width: double.infinity,
       height: double.infinity,
-      errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image, color: HC.dim, size: 48)),
-      loadingBuilder: (c, child, p) => p == null ? child : const Center(child: CircularProgressIndicator(color: HC.cyan)),
+      errorBuilder: (_, __, ___) => Center(child: Icon(Icons.broken_image, color: HC.dim, size: 48)),
+      loadingBuilder: (c, child, p) => p == null ? child : Center(child: CircularProgressIndicator(color: HC.cyan)),
     );
   }
 
