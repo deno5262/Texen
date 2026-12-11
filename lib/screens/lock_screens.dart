@@ -293,7 +293,7 @@ class _LockSettingsScreenState extends State<LockSettingsScreen> {
             onChanged: (v) async {
               if (v && !await LockService.instance.bioAvailable()) {
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'noBio'))));
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'noFingerprint'))));
                 }
                 return;
               }
