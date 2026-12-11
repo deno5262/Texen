@@ -54,10 +54,18 @@ jobs:
             flutter create . --platforms=android --project-name texgen --org com.texgen
           fi
           MANIFEST=android/app/src/main/AndroidManifest.xml
-          for P in INTERNET RECORD_AUDIO VIBRATE CAMERA MODIFY_AUDIO_SETTINGS BLUETOOTH_CONNECT SYSTEM_ALERT_WINDOW USE_FULL_SCREEN_INTENT WAKE_LOCK FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE; do
+          for P in INTERNET RECORD_AUDIO VIBRATE CAMERA MODIFY_AUDIO_SETTINGS BLUETOOTH_CONNECT SYSTEM_ALERT_WINDOW USE_FULL_SCREEN_INTENT WAKE_LOCK FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE USE_BIOMETRIC; do
             if ! grep -q "android.permission.$P" "$MANIFEST"; then
               sed -i "s|<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">|&\n    <uses-permission android:name=\"android.permission.$P\"/>|" "$MANIFEST"
             fi
+          done
+          # fingerprint (local_auth) needs a FragmentActivity and an AppCompat theme
+          MAIN=$(find android/app/src/main -name 'MainActivity.*' | head -1)
+          if [ -n "$MAIN" ]; then
+            sed -i 's/FlutterActivity()/FlutterFragmentActivity()/; s/import io.flutter.embedding.android.FlutterActivity/import io.flutter.embedding.android.FlutterFragmentActivity/' "$MAIN"
+          fi
+          for ST in $(find android/app/src/main/res -name 'styles.xml'); do
+            sed -i 's|@android:style/Theme.Light.NoTitleBar|Theme.AppCompat.Light.NoActionBar|g; s|@android:style/Theme.Black.NoTitleBar|Theme.AppCompat.NoActionBar|g; s|Theme.DeviceDefault.NoActionBar|Theme.AppCompat.NoActionBar|g' "$ST"
           done
           # floating bubble: the overlay plugin needs its service declared in the manifest
           if ! grep -q "flutter_overlay_window.OverlayService" "$MANIFEST"; then
