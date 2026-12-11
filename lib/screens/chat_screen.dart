@@ -954,15 +954,15 @@ class _ChatScreenState extends State<ChatBody> {
     final isText = m['kind'] == 'text';
     final myReact = (_reactions[m['id']] ?? []).where((r) => r['user_id'] == _me).map((r) => r['emoji']).firstOrNull;
 
-    Widget action(IconData icon, String label, VoidCallback onTap, {Color color = HC.text}) => Expanded(
+    Widget action(IconData icon, String label, VoidCallback onTap, {Color? color}) => Expanded(
           child: InkWell(
             onTap: onTap,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Icon(icon, color: color),
+                Icon(icon, color: color ?? HC.text),
                 const SizedBox(height: 4),
-                Text(label, style: TextStyle(color: color, fontSize: 12)),
+                Text(label, style: TextStyle(color: color ?? HC.text, fontSize: 12)),
               ]),
             ),
           ),
