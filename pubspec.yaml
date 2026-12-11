@@ -1,7 +1,7 @@
 name: texgen
 description: TextGen - a Messenger-style chat app (Flutter + Supabase + Firebase push)
 publish_to: "none"
-version: 0.10.0+13
+version: 0.11.0+14
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -22,6 +22,7 @@ dependencies:
   flutter_webrtc: ^0.12.5
   flutter_overlay_window: ^0.4.5
   crypto: ^3.0.3
+  local_auth: ^2.3.0
   android_intent_plus: ^5.2.0
   tg_shortcut:
     path: packages/tg_shortcut

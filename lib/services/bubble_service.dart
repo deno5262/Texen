@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:android_intent_plus/flag.dart';
 import 'package:flutter/material.dart';
@@ -36,25 +39,41 @@ class BubbleService {
     return ok;
   }
 
-  static Future<void> show(String name) async {
+  /// Shows (or updates) the floating head with a small message pop-up.
+  static Future<void> show(String name, {String text = '', String avatar = '', String conv = ''}) async {
     try {
       if (!await isOn()) return;
       if (!await FlutterOverlayWindow.isPermissionGranted()) return;
+      final payload = jsonEncode({'name': name, 'text': text, 'avatar': avatar, 'conv': conv});
       if (await FlutterOverlayWindow.isActive()) {
-        await FlutterOverlayWindow.shareData(name);
+        await FlutterOverlayWindow.shareData(payload);
         return;
       }
       await FlutterOverlayWindow.showOverlay(
-        height: 170,
-        width: 170,
+        height: 96,
+        width: 300,
         enableDrag: true,
+        alignment: OverlayAlignment.centerRight,
         overlayTitle: 'TextGen',
         overlayContent: 'Chat bubble',
         positionGravity: PositionGravity.auto,
       );
-      await Future.delayed(const Duration(milliseconds: 500));
-      await FlutterOverlayWindow.shareData(name);
+      await Future.delayed(const Duration(milliseconds: 700));
+      await FlutterOverlayWindow.shareData(payload);
     } catch (_) {}
+  }
+
+  /// The chat the user tapped on the bubble (opened by the app when it comes to the front).
+  static Future<String?> takePending() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      final v = p.getString('pending_open');
+      if (v != null && v.isNotEmpty) await p.remove('pending_open');
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<void> hide() async {
@@ -78,17 +97,49 @@ class _Bubble extends StatefulWidget {
 
 class _BubbleState extends State<_Bubble> {
   String _name = '';
+  String _text = '';
+  String _avatar = '';
+  String _conv = '';
+  int _count = 0;
+  bool _card = false;
+  Timer? _hideCard;
 
   @override
   void initState() {
     super.initState();
     FlutterOverlayWindow.overlayListener.listen((d) {
-      if (mounted) setState(() => _name = '$d');
+      try {
+        final m = jsonDecode('$d') as Map;
+        if (!mounted) return;
+        setState(() {
+          _name = '${m['name'] ?? ''}';
+          _text = '${m['text'] ?? ''}';
+          _avatar = '${m['avatar'] ?? ''}';
+          _conv = '${m['conv'] ?? ''}';
+          _count++;
+          _card = true;
+        });
+        FlutterOverlayWindow.resizeOverlay(300, 96, true);
+        _hideCard?.cancel();
+        _hideCard = Timer(const Duration(seconds: 6), () {
+          if (!mounted) return;
+          setState(() => _card = false);
+          FlutterOverlayWindow.resizeOverlay(84, 84, true);
+        });
+      } catch (_) {}
     });
+  }
+
+  @override
+  void dispose() {
+    _hideCard?.cancel();
+    super.dispose();
   }
 
   Future<void> _open() async {
     try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('pending_open', _conv);
       await const AndroidIntent(
         action: 'android.intent.action.MAIN',
         package: 'com.texgen.texgen',
@@ -99,42 +150,82 @@ class _BubbleState extends State<_Bubble> {
     await FlutterOverlayWindow.closeOverlay();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _head() {
     final letter = _name.isEmpty ? 'T' : _name.characters.first.toUpperCase();
-    return Material(
-      color: Colors.transparent,
-      child: Center(
-        child: GestureDetector(
-          onTap: () {
-            HapticFeedback.selectionClick();
-            _open();
-          },
-          child: Stack(clipBehavior: Clip.none, children: [
-            Container(
-              width: 120,
-              height: 120,
-              alignment: Alignment.center,
+    final fallback = Text(letter, style: const TextStyle(fontSize: 30, color: Color(0xFF4DD0FF), fontWeight: FontWeight.w800));
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _open();
+      },
+      onLongPress: () => FlutterOverlayWindow.closeOverlay(),
+      child: SizedBox(
+        width: 76,
+        height: 76,
+        child: Stack(clipBehavior: Clip.none, children: [
+          Positioned.fill(
+            child: Container(
+              margin: const EdgeInsets.all(6),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: const Color(0xFF0C1626),
-                border: Border.all(color: const Color(0xFF4DD0FF), width: 3),
-                boxShadow: const [BoxShadow(color: Color(0x884DD0FF), blurRadius: 18)],
+                border: Border.all(color: const Color(0xFF4DD0FF), width: 2.5),
+                boxShadow: const [BoxShadow(color: Color(0x884DD0FF), blurRadius: 12)],
               ),
-              child: Text(letter, style: const TextStyle(fontSize: 48, color: Color(0xFF4DD0FF), fontWeight: FontWeight.w800)),
+              child: ClipOval(
+                child: _avatar.isEmpty
+                    ? Center(child: fallback)
+                    : Image.network(_avatar, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Center(child: fallback)),
+              ),
             ),
+          ),
+          if (_count > 0)
             Positioned(
-              right: 4,
-              top: 4,
+              right: 0,
+              top: 0,
               child: Container(
-                width: 28,
-                height: 28,
+                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                alignment: Alignment.center,
                 decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFFE53935)),
-                child: const Icon(Icons.chat_bubble, size: 15, color: Colors.white),
+                child: Text('$_count', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
               ),
             ),
-          ]),
-        ),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (_card)
+            Flexible(
+              child: GestureDetector(
+                onTap: _open,
+                child: Container(
+                  margin: const EdgeInsets.only(right: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 8)],
+                  ),
+                  child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.bold, fontSize: 13)),
+                    Text(_text, maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.black87, fontSize: 14)),
+                  ]),
+                ),
+              ),
+            ),
+          _head(),
+        ]),
       ),
     );
   }

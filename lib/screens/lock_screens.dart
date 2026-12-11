@@ -15,13 +15,25 @@ class PinPad extends StatefulWidget {
   final String? subtitle;
   final int? autoLen;
   final Future<bool> Function(String pin) onSubmit;
-  const PinPad({super.key, required this.title, this.subtitle, this.autoLen, required this.onSubmit});
+  /// When set, a fingerprint key is shown; called after a successful fingerprint scan.
+  final VoidCallback? onBio;
+  const PinPad({super.key, required this.title, this.subtitle, this.autoLen, required this.onSubmit, this.onBio});
 
   @override
   State<PinPad> createState() => _PinPadState();
 }
 
 class _PinPadState extends State<PinPad> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.onBio != null) WidgetsBinding.instance.addPostFrameCallback((_) => _bio());
+  }
+
+  Future<void> _bio() async {
+    if (await LockService.instance.bioAuth(widget.title) && mounted) widget.onBio?.call();
+  }
+
   String _pin = '';
   bool _wrong = false;
   bool _busy = false;
@@ -133,7 +145,9 @@ class _PinPadState extends State<PinPad> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: _key(Icon(Icons.check, color: HC.cyan), _submit),
+            child: widget.onBio != null
+                ? _key(Icon(Icons.fingerprint, color: HC.cyan, size: 32), _bio)
+                : _key(Icon(Icons.check, color: HC.cyan), _submit),
           ),
         ]),
       ),
@@ -153,6 +167,12 @@ Future<bool> askPin(BuildContext context, {String? title}) async {
         child: PinPad(
           title: title ?? t(ctx, 'pinEnter'),
           autoLen: lock.pinLen,
+          onBio: lock.useBio
+              ? () {
+                  lock.unlock();
+                  Navigator.pop(ctx, true);
+                }
+              : null,
           onSubmit: (pin) async {
             if (lock.verify(pin)) {
               lock.unlock();
@@ -265,6 +285,23 @@ class _LockSettingsScreenState extends State<LockSettingsScreen> {
           },
         ),
         if (lock.hasPin) ...[
+          SwitchListTile(
+            activeColor: HC.cyan,
+            secondary: Icon(Icons.fingerprint, color: HC.cyan),
+            title: Text(t(context, 'useFingerprint')),
+            value: lock.useBio,
+            onChanged: (v) async {
+              if (v && !await LockService.instance.bioAvailable()) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'noBio'))));
+                }
+                return;
+              }
+              if (v && !await LockService.instance.bioAuth(t(context, 'chatLock'))) return;
+              await lock.setUseBio(v);
+              if (mounted) setState(() {});
+            },
+          ),
           Divider(color: HC.border),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -287,11 +324,47 @@ class _LockSettingsScreenState extends State<LockSettingsScreen> {
               if (mounted) setState(() {});
             },
           ),
+          Divider(color: HC.border),
           ListTile(
             leading: Icon(Icons.visibility_off_outlined, color: HC.cyan),
             title: Text(t(context, 'hiddenChats')),
+            subtitle: Text(t(context, 'hiddenMenuDesc'), style: TextStyle(color: HC.dim, fontSize: 12)),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HiddenChatsScreen())),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(t(context, 'hiddenNotif'), style: TextStyle(color: HC.dim, fontWeight: FontWeight.w600)),
+          ),
+          SwitchListTile(
+            activeColor: HC.cyan,
+            title: Text(t(context, 'hiddenShowAvatar')),
+            value: lock.hiddenAvatar,
+            onChanged: (v) async {
+              await lock.setHiddenOpts(avatar: v);
+              if (mounted) setState(() {});
+            },
+          ),
+          SwitchListTile(
+            activeColor: HC.cyan,
+            title: Text(t(context, 'hiddenShowName')),
+            subtitle: Text(t(context, 'hiddenShowNameDesc'), style: TextStyle(color: HC.dim, fontSize: 12)),
+            value: lock.hiddenName,
+            onChanged: (v) async {
+              await lock.setHiddenOpts(name: v);
+              if (mounted) setState(() {});
+            },
+          ),
+          for (final m in const ['full', 'dots', 'none'])
+            ListTile(
+              leading: Icon(lock.hiddenText == m ? Icons.radio_button_checked : Icons.radio_button_off,
+                  color: lock.hiddenText == m ? HC.cyan : HC.dim),
+              title: Text(t(context, 'hiddenText_$m')),
+              onTap: () async {
+                await lock.setHiddenOpts(text: m);
+                if (mounted) setState(() {});
+              },
+            ),
+          Divider(color: HC.border),
           Divider(color: HC.border),
           ListTile(
             leading: Icon(Icons.lock_open, color: HC.red),

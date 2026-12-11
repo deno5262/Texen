@@ -38,7 +38,12 @@ Future<void> main() async {
 class _Life with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) BubbleService.hide();
+    if (state == AppLifecycleState.resumed) {
+      BubbleService.hide();
+      BubbleService.takePending().then((id) {
+        if (id != null) _openConversation(id);
+      });
+    }
   }
 }
 

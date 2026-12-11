@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Chat lock (PIN) and hidden chats. Everything stays on this phone.
@@ -21,7 +22,11 @@ class LockService extends ChangeNotifier with WidgetsBindingObserver {
   static const _kLen = 'lock_len';
   static const _kMode = 'lock_mode';
   static const _kMin = 'lock_min';
+  static const _kBio = 'lock_bio';
   static const _kNotif = 'lock_notif_text';
+  static const _kHAv = 'hid_avatar';
+  static const _kHName = 'hid_name';
+  static const _kHText = 'hid_text';
 
   SharedPreferences? _sp;
   Set<String> _hidden = {};
@@ -31,7 +36,11 @@ class LockService extends ChangeNotifier with WidgetsBindingObserver {
   int pinLen = 4;
   String mode = 'leave';
   int minutes = 5;
+  bool useBio = false;
   bool notifText = false;
+  bool hiddenAvatar = false; // show the profile picture in hidden-chat notifications
+  bool hiddenName = false; // show the full name (otherwise only the first letter)
+  String hiddenText = 'dots'; // full | dots | none
   bool _open = false;
   int lockEpoch = 0;
   DateTime? _leftAt;
@@ -57,6 +66,10 @@ class LockService extends ChangeNotifier with WidgetsBindingObserver {
     mode = sp.getString(_kMode) ?? 'leave';
     minutes = sp.getInt(_kMin) ?? 5;
     notifText = sp.getBool(_kNotif) ?? false;
+    useBio = sp.getBool(_kBio) ?? false;
+    hiddenAvatar = sp.getBool(_kHAv) ?? false;
+    hiddenName = sp.getBool(_kHName) ?? false;
+    hiddenText = sp.getString(_kHText) ?? 'dots';
   }
 
   bool get hasPin => _hash != null;
@@ -128,9 +141,69 @@ class LockService extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  final _auth = LocalAuthentication();
+
+  Future<bool> bioAvailable() async {
+    try {
+      return await _auth.canCheckBiometrics && (await _auth.getAvailableBiometrics()).isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> bioAuth(String reason) async {
+    try {
+      return await _auth.authenticate(
+        localizedReason: reason,
+        options: const AuthenticationOptions(biometricOnly: true, stickyAuth: true),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setUseBio(bool v) async {
+    useBio = v;
+    await _sp?.setBool(_kBio, v);
+    notifyListeners();
+  }
+
   Future<void> setNotifText(bool v) async {
     notifText = v;
     await _sp?.setBool(_kNotif, v);
+  }
+
+  Future<void> setHiddenOpts({bool? avatar, bool? name, String? text}) async {
+    if (avatar != null) hiddenAvatar = avatar;
+    if (name != null) hiddenName = name;
+    if (text != null) hiddenText = text;
+    await _sp?.setBool(_kHAv, hiddenAvatar);
+    await _sp?.setBool(_kHName, hiddenName);
+    await _sp?.setString(_kHText, hiddenText);
+    notifyListeners();
+  }
+
+  /// For the push handler (another isolate). Returns null for normal chats, otherwise how to show the notification:
+  /// {kind: hidden|locked, avatar: bool, name: bool, text: full|dots|none}
+  static Future<Map<String, dynamic>?> notificationRule(String convId) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.reload();
+      if (sp.getString(_kHash) == null) return null;
+      if ((sp.getStringList(_kHidden) ?? []).contains(convId)) {
+        return {
+          'kind': 'hidden',
+          'avatar': sp.getBool(_kHAv) ?? false,
+          'name': sp.getBool(_kHName) ?? false,
+          'text': sp.getString(_kHText) ?? 'dots',
+        };
+      }
+      if ((sp.getStringList(_kLocked) ?? []).contains(convId)) {
+        final full = sp.getBool(_kNotif) ?? false;
+        return {'kind': 'locked', 'avatar': true, 'name': true, 'text': full ? 'full' : 'dots'};
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// Used by the push handler (a separate isolate): conversations that must not show text in notifications.

@@ -108,26 +108,35 @@ Future<void> _showCall(Map<String, dynamic> d) async {
   await BubbleService.show(name);
 }
 
-Future<void> _showFromData(Map<String, dynamic> d) async {
-  if (d['type'] == 'call') return _showCall(d);
+Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
+  if (d['type'] == 'call') {
+    await _showCall(d);
+    return null;
+  }
   final conv = (d['conversation_id'] as String?) ?? '';
   var title = (d['title'] as String?) ?? 'TextGen';
   final body = (d['body'] as String?) ?? '';
   var senderName = (d['sender'] as String?) ?? title;
   var text = (d['text'] as String?) ?? body;
-  // chats the user hid or locked: no message text on the lock screen
+  // hidden / locked chats: show only what the user allowed
   var shownBody = body;
-  final protectedChat = conv.isNotEmpty && await LockService.notificationShouldBeHidden(conv);
-  if (protectedChat) {
-    text = '🔒 New message';
+  var showAvatar = true;
+  final rule = conv.isEmpty ? null : await LockService.notificationRule(conv);
+  if (rule != null) {
+    final mode = rule['text'] as String;
+    text = mode == 'full' ? text : (mode == 'dots' ? '• • •' : '🔒');
     shownBody = text;
-    title = 'TextGen';
-    senderName = 'TextGen';
+    if (rule['name'] != true) {
+      final first = senderName.isEmpty ? '?' : String.fromCharCodes(senderName.runes.take(1)).toUpperCase();
+      title = first;
+      senderName = first;
+    }
+    showAvatar = rule['avatar'] == true;
   }
   final isGroup = d['is_group'] == '1' || d['is_group'] == 'true';
   ByteArrayAndroidIcon? icon;
   Uint8List? avatarBytes;
-  final avatar = protectedChat ? null : d['avatar'] as String?;
+  final avatar = !showAvatar ? null : d['avatar'] as String?;
   if (avatar != null && avatar.isNotEmpty) {
     avatarBytes = await _download(avatar);
   }
@@ -179,15 +188,21 @@ Future<void> _showFromData(Map<String, dynamic> d) async {
     ),
     payload: conv,
   );
+  return {
+    'name': senderName,
+    'text': text,
+    'avatar': showAvatar && avatarBytes != null ? (d['avatar'] as String? ?? '') : '',
+    'conv': conv,
+  };
 }
 
 @pragma('vm:entry-point')
 Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: TextGenFirebase.options);
   await _initLocal();
-  await _showFromData(message.data);
-  if (message.data['type'] != 'call') {
-    await BubbleService.show((message.data['sender'] as String?) ?? (message.data['title'] as String?) ?? '');
+  final shown = await _showFromData(message.data);
+  if (shown != null) {
+    await BubbleService.show(shown['name'] ?? '', text: shown['text'] ?? '', avatar: shown['avatar'] ?? '', conv: shown['conv'] ?? '');
   }
   // tell the sender this phone received the message ("delivered"), even with the app closed
   try {

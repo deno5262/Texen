@@ -22,6 +22,7 @@ import '../services/call_service.dart';
 import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
 import '../services/lock_service.dart';
+import 'chat_search_screen.dart';
 import 'lock_screens.dart';
 import 'profile_screens.dart';
 
@@ -75,6 +76,12 @@ class _ChatGateState extends State<ChatScreen> {
             child: PinPad(
               title: t(context, 'chatLocked'),
               autoLen: _lock.pinLen,
+              onBio: _lock.useBio
+                  ? () {
+                      _passedEpoch = _lock.lockEpoch;
+                      _lock.unlock();
+                    }
+                  : null,
               onSubmit: (pin) async {
                 if (_lock.verify(pin)) {
                   _passedEpoch = _lock.lockEpoch;
@@ -1242,6 +1249,10 @@ class _ChatScreenState extends State<ChatBody> {
             IconButton(icon: const Icon(Icons.call_outlined), onPressed: () => _call(false)),
             IconButton(icon: const Icon(Icons.videocam_outlined), onPressed: () => _call(true)),
           ],
+          IconButton(
+              icon: const Icon(Icons.search),
+              onPressed: () => Navigator.push(
+                  context, MaterialPageRoute(builder: (_) => ChatSearchScreen(info: _info)))),
           IconButton(icon: const Icon(Icons.info_outline), onPressed: _showInfo),
         ],
       ),

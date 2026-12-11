@@ -11,6 +11,7 @@ import '../services/fx.dart';
 import '../services/local_cache.dart';
 import '../services/lock_service.dart';
 import 'lock_screens.dart';
+import 'find_people_screen.dart';
 import '../services/presence_service.dart';
 import '../widgets/hud.dart';
 import 'chat_screen.dart';
@@ -197,6 +198,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
     }
+  }
+
+  Future<void> _findPeople() async {
+    final p = await Navigator.push<Map<String, dynamic>>(
+        context, MaterialPageRoute(builder: (_) => const FindPeopleScreen()));
+    if (p != null) _openUser(p);
+  }
+
+  Future<void> _fabMenu() async {
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: Icon(Icons.person_add_alt_1, color: HC.cyan),
+            title: Text(t(context, 'addFriend')),
+            subtitle: Text(t(context, 'findDesc'), style: TextStyle(color: HC.dim, fontSize: 12)),
+            onTap: () {
+              Navigator.pop(ctx);
+              _findPeople();
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.group_add_outlined, color: HC.cyan),
+            title: Text(t(context, 'newGroup')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _newGroup();
+            },
+          ),
+        ]),
+      ),
+    );
   }
 
   Future<void> _newGroup({String? preselected}) async {
@@ -409,8 +444,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? FloatingActionButton(
               backgroundColor: HC.cyan,
               foregroundColor: HC.onCyan,
-              onPressed: () => _newGroup(),
-              child: const Icon(Icons.group_add_outlined),
+              onPressed: _fabMenu,
+              child: const Icon(Icons.person_add_alt_1),
             )
           : null,
       bottomNavigationBar: NavigationBar(
@@ -795,11 +830,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return (a['display_name'] as String).compareTo(b['display_name'] as String);
       });
     return Column(children: [
-      _header(t(context, 'people')),
+      _header(t(context, 'people'), actions: [
+        IconButton(icon: const Icon(Icons.person_add_alt_1), onPressed: _findPeople),
+      ]),
       Expanded(
         child: sorted.isEmpty
             ? Center(child: Text(t(context, 'noOne'), style: TextStyle(color: HC.dim)))
             : ListView(children: [
+                _storiesRow(),
+                ListTile(
+                  leading: CircleAvatar(radius: 26, backgroundColor: HC.panel2, child: Icon(Icons.search, color: HC.cyan)),
+                  title: Text(t(context, 'addFriend')),
+                  subtitle: Text(t(context, 'findDesc'), style: TextStyle(color: HC.dim, fontSize: 12)),
+                  onTap: _findPeople,
+                ),
+                Divider(color: HC.border),
                 for (final p in sorted)
                   ListTile(
                     leading: Avatar(
@@ -846,6 +891,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onTap: () async {
               await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
               _loadExtras();
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.visibility_off_outlined, color: HC.cyan),
+            title: Text(t(context, 'hiddenChats')),
+            subtitle: Text(t(context, 'hiddenMenuDesc'), style: TextStyle(color: HC.dim, fontSize: 12)),
+            onTap: () async {
+              if (!await ensurePin(context)) return;
+              if (!mounted) return;
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const HiddenChatsScreen()));
+              _load();
             },
           ),
           ListTile(
