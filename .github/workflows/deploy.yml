@@ -85,6 +85,27 @@ jobs:
             }
           }
           GRADLE
+          # Maven Central keeps answering 429 to GitHub runners: read it through Google's mirror instead
+          cat > "$HOME/.gradle/init.d/mavenmirror.gradle" <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def fixRepo = { r ->
+            try {
+              if (r instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                def u = r.url.toString()
+                if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) { r.setUrl(mirror) }
+              }
+            } catch (Throwable ignored) { }
+          }
+          gradle.beforeSettings { s ->
+            s.pluginManagement.repositories.all(fixRepo)
+            s.buildscript.repositories.all(fixRepo)
+            try { s.dependencyResolutionManagement.repositories.all(fixRepo) } catch (Throwable ignored) { }
+          }
+          gradle.allprojects { p ->
+            p.buildscript.repositories.all(fixRepo)
+            p.repositories.all(fixRepo)
+          }
+          GRADLE
           sed -i 's/android:label="[^"]*"/android:label="TextGen"/' "$MANIFEST"
           # voice recording and Firebase need Android 7.0+ (API 24)
           sed -i -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 24/' android/app/build.gradle* || true
@@ -119,10 +140,10 @@ jobs:
           flutter pub get
           dart run flutter_launcher_icons
           # Maven/Gradle servers sometimes answer 429 (too many requests): retry a few times
-          for i in 1 2 3 4 5 6; do
+          for i in 1 2 3 4; do
             flutter build apk --release && exit 0
             echo "Build attempt $i failed, waiting before retry..."
-            sleep $((i * 90))
+            sleep $((i * 30))
           done
           exit 1
 
