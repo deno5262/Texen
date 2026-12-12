@@ -146,6 +146,15 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
     showAvatar = rule['avatar'] == true;
   }
   final isGroup = d['is_group'] == '1' || d['is_group'] == 'true';
+  // the bubble goes first, in parallel with the picture downloads below, so it appears at once
+  final bubbleOn = await BubbleService.isOn();
+  Future<void>? bubbleF;
+  if (bubbleOn) {
+    final tone0 = await Fx.getTone();
+    Fx.playTone(tone0 == 'system' ? 'ping' : tone0); // the notification itself is silent in bubble mode
+    bubbleF = BubbleService.show(senderName,
+        text: text, avatar: showAvatar ? (d['avatar'] as String? ?? '') : '', conv: conv);
+  }
   ByteArrayAndroidIcon? icon;
   Uint8List? avatarBytes;
   final avatar = !showAvatar ? null : d['avatar'] as String?;
@@ -178,7 +187,7 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
     groupConversation: isGroup,
     messages: [Message(text, DateTime.now(), person)],
   );
-  final quiet = await BubbleService.isOn();
+  final quiet = bubbleOn;
   final tone = await Fx.getTone();
   // our own tone: use a channel without system sound and play it ourselves (bubble mode is always silent here)
   final own = !quiet && tone != 'system';
@@ -218,6 +227,7 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
     ),
     payload: conv,
   );
+  await bubbleF;
   return {
     'name': senderName,
     'text': text,
@@ -230,14 +240,7 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
 Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: TextGenFirebase.options);
   await _initLocal();
-  final shown = await _showFromData(message.data);
-  if (shown != null) {
-    if (await BubbleService.isOn()) {
-      final tone = await Fx.getTone();
-      Fx.playTone(tone == 'system' ? 'ping' : tone); // bubble mode: the notification itself is silent
-    }
-    await BubbleService.show(shown['name'] ?? '', text: shown['text'] ?? '', avatar: shown['avatar'] ?? '', conv: shown['conv'] ?? '');
-  }
+  await _showFromData(message.data);
   // tell the sender this phone received the message ("delivered"), even with the app closed
   try {
     await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);

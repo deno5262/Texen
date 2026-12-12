@@ -47,7 +47,7 @@ class BubbleService {
     try {
       if (!await isOn()) return;
       if (!await FlutterOverlayWindow.isPermissionGranted()) return;
-      final payload = jsonEncode({'name': name, 'text': text, 'avatar': avatar, 'conv': conv});
+      final payload = jsonEncode({'name': name, 'text': text, 'avatar': avatar, 'conv': conv, 'k': DateTime.now().microsecondsSinceEpoch});
       if (await FlutterOverlayWindow.isActive()) {
         await FlutterOverlayWindow.shareData(payload);
         return;
@@ -62,8 +62,12 @@ class BubbleService {
         overlayContent: 'Chat bubble',
         positionGravity: PositionGravity.none, // stays exactly where it is dropped
       );
-      await Future.delayed(const Duration(milliseconds: 700));
-      await FlutterOverlayWindow.shareData(payload);
+      // the overlay's own Flutter engine can take a while to start on a cold phone:
+      // send the same message a few times (it ignores repeats) so it is never lost
+      for (final ms in [600, 1500, 3000]) {
+        await Future.delayed(Duration(milliseconds: ms));
+        await FlutterOverlayWindow.shareData(payload);
+      }
     } catch (_) {}
   }
 
@@ -114,6 +118,7 @@ class _BubbleState extends State<_Bubble> {
   final List<_Item> _items = [];
   int _count = 0;
   Timer? _hideCard;
+  String _lastK = '';
   double _hx = 0, _hy = 0; // head position (dp, screen coordinates)
   bool _right = true; // card opens to the left when the head is on the right half
   late double _sw, _sh; // screen size in dp
@@ -195,6 +200,11 @@ class _BubbleState extends State<_Bubble> {
   void _onData(dynamic d) {
     try {
       final m = jsonDecode('$d') as Map;
+      final k = '${m['k'] ?? ''}';
+      if (k.isNotEmpty) {
+        if (k == _lastK) return;
+        _lastK = k;
+      }
       final it = _Item('${m['name'] ?? ''}', '${m['text'] ?? ''}', '${m['avatar'] ?? ''}', '${m['conv'] ?? ''}');
       final old = _items.indexWhere((e) => e.conv == it.conv);
       if (old >= 0) it.count = _items.removeAt(old).count + 1;
