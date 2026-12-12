@@ -12,6 +12,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config.dart';
 import 'fx.dart';
 import 'lock_service.dart';
+import 'avatar_cache.dart';
 import 'bubble_service.dart';
 
 import '../firebase_options.dart';
@@ -151,7 +152,7 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
   Uint8List? avatarBytes;
   final avatar = !showAvatar ? null : d['avatar'] as String?;
   if (avatar != null && avatar.isNotEmpty) {
-    avatarBytes = await _download(avatar);
+    avatarBytes = await AvatarCache.load(avatar);
   }
   // round, ringed picture (letter on a dark disc when there is no photo)
   try {

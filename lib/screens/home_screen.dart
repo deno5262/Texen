@@ -8,6 +8,7 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/chat_list_repo.dart';
 import '../services/fx.dart';
+import '../services/avatar_cache.dart';
 import '../services/errors.dart';
 import '../services/local_cache.dart';
 import '../services/lock_service.dart';
@@ -124,6 +125,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final list = await ChatListRepo.load();
       if (mounted) setState(() { _chats = list; _loading = false; });
+      AvatarCache.warm([for (final c in list) c.info.avatar(_me)]);
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }

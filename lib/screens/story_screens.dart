@@ -288,7 +288,11 @@ class StoryViewer extends StatefulWidget {
 }
 
 class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 5));
+  late final AnimationController _c = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 5),
+      // keep the real length even when the phone has animations switched off (otherwise a 30 s story lasts 1 s)
+      animationBehavior: AnimationBehavior.preserve);
   late int _gi = widget.start;
   int _si = 0;
   VideoPlayerController? _video;

@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'l10n.dart';
 import 'services/lock_service.dart';
+import 'services/outbox.dart';
 import 'models.dart';
 import 'screens/chat_screen.dart';
 import 'screens/home_screen.dart';
@@ -26,6 +27,7 @@ Future<void> main() async {
   await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
   await loadLang();
   await HC.loadTheme();
+  Outbox.init();
   await LockService.instance.init();
   await Fx.init();
   await PushService.init();

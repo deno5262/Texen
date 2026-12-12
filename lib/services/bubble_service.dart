@@ -55,6 +55,23 @@ class BubbleService {
     return ok;
   }
 
+  static Future<void> logDbg(String e) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('bubble_dbg', e);
+    } catch (_) {}
+  }
+
+  static Future<String?> lastDbg() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      return p.getString('bubble_dbg');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> logErr(String e) async {
     try {
       final p = await SharedPreferences.getInstance();
@@ -171,6 +188,10 @@ class _BubbleState extends State<_Bubble> {
       final v = WidgetsBinding.instance.platformDispatcher.views.first;
       _sw = v.display.size.width / v.devicePixelRatio;
       _sh = v.display.size.height / v.devicePixelRatio;
+      if (_sw < 200 || _sh < 300) {
+        _sw = 411;
+        _sh = 890;
+      }
     } catch (e) {
       BubbleService.logErr('screen: $e');
     }
@@ -191,14 +212,15 @@ class _BubbleState extends State<_Bubble> {
     _clampHead();
     try {
       await FlutterOverlayWindow.moveOverlay(OverlayPosition(_hx, _hy));
+      BubbleService.logDbg('screen ${_sw.round()}x${_sh.round()} dp, head at ${_hx.round()},${_hy.round()}');
     } catch (e) {
       BubbleService.logErr('move: $e');
     }
   }
 
   void _clampHead() {
-    _hx = _hx.clamp(0.0, _sw - _head).toDouble();
-    _hy = _hy.clamp(0.0, _sh - _head).toDouble();
+    _hx = _hx.clamp(0.0, math.max(0.0, _sw - _head)).toDouble();
+    _hy = _hy.clamp(0.0, math.max(0.0, _sh - _head)).toDouble();
   }
 
   Future<void> _saveHead() async {

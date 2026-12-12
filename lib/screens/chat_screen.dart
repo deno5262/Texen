@@ -20,6 +20,7 @@ import '../services/push_service.dart';
 import '../services/presence_service.dart';
 import '../call_log.dart';
 import '../services/call_service.dart';
+import '../services/outbox.dart';
 import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
 import '../services/lock_service.dart';
@@ -109,6 +110,7 @@ class ChatBody extends StatefulWidget {
 class _ChatScreenState extends State<ChatBody> {
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
+  StreamSubscription? _outSub;
   final List<double> _amps = [];
   StreamSubscription? _ampSub;
   final _scroll = ScrollController();
@@ -155,6 +157,17 @@ class _ChatScreenState extends State<ChatBody> {
   @override
   void initState() {
     super.initState();
+    _outSub = Outbox.sent.listen((row) {
+      if (!mounted || row['conversation_id'] != _info.id) return;
+      final i = _messages.indexWhere((x) => x['id'] == row['id']);
+      setState(() {
+        if (i >= 0) {
+          _messages[i] = row;
+        } else {
+          _messages.insert(0, row);
+        }
+      });
+    });
     _scroll.addListener(() {
       if (_scroll.hasClients && _scroll.position.pixels >= _scroll.position.maxScrollExtent - 300) {
         _loadOlder();
@@ -197,6 +210,9 @@ class _ChatScreenState extends State<ChatBody> {
     if (raw is! List || !mounted || _messages.isNotEmpty) return;
     setState(() {
       _messages.addAll([for (final r in raw) Map<String, dynamic>.from(r as Map)]);
+      for (final p in Outbox.forConv(_info.id).reversed) {
+        if (!_messages.any((x) => x['id'] == p['id'])) _messages.insert(0, p);
+      }
     });
   }
 
@@ -307,8 +323,11 @@ class _ChatScreenState extends State<ChatBody> {
           ..clear()
           ..addAll([for (final r in rows) Map<String, dynamic>.from(r)]);
         _hasMore = rows.length >= 60;
+        for (final p in Outbox.forConv(_info.id).reversed) {
+          if (!_messages.any((x) => x['id'] == p['id'])) _messages.insert(0, p);
+        }
       });
-      LocalCache.put('msgs_${_info.id}', _messages.take(60).toList());
+      LocalCache.put('msgs_${_info.id}', [for (final m in _messages.take(60)) if (m['_pending'] != true) m]);
     } catch (_) {}
   }
 
@@ -473,19 +492,16 @@ class _ChatScreenState extends State<ChatBody> {
   // ---------- sending ----------
   Future<void> _insert(Map<String, dynamic> fields) async {
     Fx.send();
-    try {
-      final row = await _db
-          .from('messages')
-          .insert({'conversation_id': _info.id, 'sender_id': _me, ...fields})
-          .select()
-          .single();
-      _addMessage(Map<String, dynamic>.from(row));
-      _db.functions
-          .invoke('send-push', body: {'message_id': row['id']})
-          .catchError((_) => FunctionResponse(status: 0));
-    } catch (_) {
-      _snack('failed');
-    }
+    // shown at once as "Sending…"; the Outbox sends it now, or later when the internet is back
+    final row = <String, dynamic>{
+      'id': Outbox.newId(),
+      'conversation_id': _info.id,
+      'sender_id': _me,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+      ...fields,
+    };
+    if (mounted) setState(() => _messages.insert(0, {...row, '_pending': true}));
+    await Outbox.add(row);
   }
 
   Future<void> _sendText() async {
@@ -1211,7 +1227,7 @@ class _ChatScreenState extends State<ChatBody> {
 
   @override
   void dispose() {
-    LocalCache.put('msgs_${_info.id}', _messages.take(60).toList());
+    LocalCache.put('msgs_${_info.id}', [for (final m in _messages.take(60)) if (m['_pending'] != true) m]);
     PresenceService.instance.removeListener(_refresh);
     PresenceService.instance.setTyping(false, shareName: _shareName);
     _stopTyping?.cancel();
@@ -1227,6 +1243,7 @@ class _ChatScreenState extends State<ChatBody> {
     if (PushService.activeConversationId == _info.id) PushService.activeConversationId = null;
     _player.dispose();
     _recorder.dispose();
+    _outSub?.cancel();
     _ampSub?.cancel();
     _inputFocus.dispose();
     _input.dispose();
@@ -1608,7 +1625,13 @@ class _ChatScreenState extends State<ChatBody> {
 
     Widget? footer;
     if (mine && !deleted) {
-      if (seenBy.isNotEmpty) {
+      if (m['_pending'] == true) {
+        footer = Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.schedule, size: 13, color: HC.dim),
+          const SizedBox(width: 4),
+          Text(t(context, 'sending'), style: TextStyle(color: HC.dim, fontSize: 11)),
+        ]);
+      } else if (seenBy.isNotEmpty) {
         footer = Row(mainAxisSize: MainAxisSize.min, children: [
           if (selected)
             Padding(

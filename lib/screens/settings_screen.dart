@@ -23,15 +23,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _loaded = false;
   bool _bubbles = false;
   String? _bubbleErr;
+  String? _bubbleDbg;
   String get _me => _db.auth.currentUser!.id;
 
   @override
   void initState() {
     super.initState();
     _reload();
-    BubbleService.lastErr().then((e) {
-      if (mounted) setState(() => _bubbleErr = e);
-    });
+    _refreshBubbleInfo();
     BubbleService.isOn().then((v) {
       if (mounted) setState(() => _bubbles = v);
     });
@@ -121,6 +120,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await show();
   }
 
+  void _refreshBubbleInfo() {
+    BubbleService.lastErr().then((e) {
+      if (mounted) setState(() => _bubbleErr = e);
+    });
+    BubbleService.lastDbg().then((e) {
+      if (mounted) setState(() => _bubbleDbg = e);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -153,6 +161,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ScaffoldMessenger.of(context)
                         .showSnackBar(SnackBar(content: Text(t(context, 'bubblesPerm'))));
                   }
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.bubble_chart_outlined, color: HC.cyan),
+                title: Text(t(context, 'testBubble')),
+                subtitle: _bubbleDbg == null ? null : Text(_bubbleDbg!, style: TextStyle(color: HC.dim, fontSize: 11)),
+                onTap: () async {
+                  await BubbleService.show('TextGen', text: 'Test message', conv: '');
+                  await Future.delayed(const Duration(seconds: 2));
+                  _refreshBubbleInfo();
                 },
               ),
               if (_bubbleErr != null)
