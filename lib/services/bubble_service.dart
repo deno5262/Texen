@@ -12,12 +12,25 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Floating chat bubble (draws over other apps) shown when a message arrives while TextGen is closed.
 class BubbleService {
   static const _key = 'bubbles_on';
+  static final String _tok = DateTime.now().microsecondsSinceEpoch.toString();
 
   static Future<bool> isOn() async {
     try {
       final p = await SharedPreferences.getInstance();
       await p.reload(); // this may run in the push isolate, with an old cache
       if (!(p.getBool(_key) ?? false)) return false;
+      // crash guard: show() leaves a mark while it works. A mark that stays for long means the app died
+      // inside the bubble code, so switch the bubble off instead of crashing again and losing messages.
+      final g = p.getString('bubble_guard');
+      if (g != null && g.contains(':')) {
+        final at = int.tryParse(g.split(':').last) ?? 0;
+        if (!g.startsWith('$_tok:') && DateTime.now().millisecondsSinceEpoch - at > 20000) {
+          await p.setBool(_key, false);
+          await p.remove('bubble_guard');
+          await logErr('The bubble made the app crash, so it was switched off. Turn it on again in Settings to retry.');
+          return false;
+        }
+      }
       // on means: switched on AND Android still lets us draw over other apps (reinstalling resets it)
       return await FlutterOverlayWindow.isPermissionGranted();
     } catch (_) {
@@ -61,9 +74,12 @@ class BubbleService {
 
   /// Shows (or updates) the floating head with a small message pop-up.
   static Future<void> show(String name, {String text = '', String avatar = '', String conv = ''}) async {
+    SharedPreferences? gp;
     try {
       if (!await isOn()) return;
       if (!await FlutterOverlayWindow.isPermissionGranted()) return;
+      gp = await SharedPreferences.getInstance();
+      await gp.setString('bubble_guard', '$_tok:${DateTime.now().millisecondsSinceEpoch}');
       final payload = jsonEncode({'name': name, 'text': text, 'avatar': avatar, 'conv': conv, 'k': DateTime.now().microsecondsSinceEpoch});
       if (await FlutterOverlayWindow.isActive()) {
         await FlutterOverlayWindow.shareData(payload);
@@ -81,12 +97,17 @@ class BubbleService {
       );
       // the overlay's own Flutter engine can take a while to start on a cold phone:
       // send the same message a few times (it ignores repeats) so it is never lost
-      for (final ms in [600, 1500, 3000]) {
+      for (final ms in [900, 1500, 3000]) {
         await Future.delayed(Duration(milliseconds: ms));
+        if (!await FlutterOverlayWindow.isActive()) continue;
         await FlutterOverlayWindow.shareData(payload);
       }
     } catch (e) {
       logErr('show: $e');
+    } finally {
+      try {
+        await gp?.remove('bubble_guard');
+      } catch (_) {}
     }
   }
 
