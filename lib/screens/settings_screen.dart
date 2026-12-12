@@ -22,12 +22,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Map<String, dynamic> _p = {};
   bool _loaded = false;
   bool _bubbles = false;
+  String? _bubbleErr;
   String get _me => _db.auth.currentUser!.id;
 
   @override
   void initState() {
     super.initState();
     _reload();
+    BubbleService.lastErr().then((e) {
+      if (mounted) setState(() => _bubbleErr = e);
+    });
     BubbleService.isOn().then((v) {
       if (mounted) setState(() => _bubbles = v);
     });
@@ -151,6 +155,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   }
                 },
               ),
+              if (_bubbleErr != null)
+                ListTile(
+                  dense: true,
+                  leading: Icon(Icons.bug_report_outlined, color: HC.red),
+                  title: Text(t(context, 'bubbleErr')),
+                  subtitle: Text(_bubbleErr!, style: TextStyle(color: HC.dim, fontSize: 11)),
+                ),
               Divider(color: HC.border),
               ListTile(
                 leading: Icon(Icons.music_note_outlined, color: HC.cyan),

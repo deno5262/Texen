@@ -42,7 +42,7 @@ class StoryRepo {
       seen.addAll([for (final r in v) r['story_id'] as String]);
     } catch (_) {}
     final since = DateTime.now().toUtc().subtract(const Duration(hours: 24)).toIso8601String();
-    final rows = await _db.from('stories').select('*, profiles(*)').gte('created_at', since).order('created_at');
+    final rows = await _db.from('stories').select('*, profiles!stories_user_id_fkey(*)').gte('created_at', since).order('created_at');
     final by = <String, StoryGroup>{};
     for (final r in rows) {
       final uid = r['user_id'] as String;
@@ -409,7 +409,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
       try {
         final r = await _db
             .from('story_comments')
-            .select('body, created_at, user_id, profiles(display_name, avatar_url)')
+            .select('body, created_at, user_id, profiles!story_comments_user_id_fkey(display_name, avatar_url)')
             .eq('story_id', id)
             .order('created_at');
         rows = [for (final x in r) Map<String, dynamic>.from(x)];

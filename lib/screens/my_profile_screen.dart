@@ -34,6 +34,32 @@ class _MyProfileScreenState extends State<MyProfileScreen> {
     }
   }
 
+  String _privLabel(String? v) =>
+      t(context, v == 'friends' ? 'privFriends' : (v == 'me' ? 'privMe' : 'privPublic'));
+
+  Future<void> _pickPrivacy(String column, String title) async {
+    final cur = (_p[column] as String?) ?? 'public';
+    final v = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          for (final o in const ['public', 'friends', 'me'])
+            ListTile(
+              leading: Icon(o == cur ? Icons.radio_button_checked : Icons.radio_button_off, color: HC.cyan),
+              title: Text(_privLabel(o)),
+              onTap: () => Navigator.pop(ctx, o),
+            ),
+        ]),
+      ),
+    );
+    if (v != null && v != cur) await _update({column: v});
+  }
+
   void _fail() {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
   }
@@ -125,6 +151,29 @@ class _MyProfileScreenState extends State<MyProfileScreen> {
                 onTap: () async {
                   if (await editMyNote(context, current: hasNote ? _p['note'] as String? : null)) await _reload();
                 },
+              ),
+              Divider(color: HC.border),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(t(context, 'privSection'), style: TextStyle(color: HC.dim, fontWeight: FontWeight.w600)),
+              ),
+              ListTile(
+                leading: Icon(Icons.people_outline, color: HC.cyan),
+                title: Text(t(context, 'pFriends')),
+                subtitle: Text(_privLabel(_p['privacy_friends'] as String?), style: TextStyle(color: HC.dim)),
+                onTap: () => _pickPrivacy('privacy_friends', t(context, 'pFriends')),
+              ),
+              ListTile(
+                leading: Icon(Icons.call_made, color: HC.cyan),
+                title: Text(t(context, 'pSent')),
+                subtitle: Text(_privLabel(_p['privacy_sent'] as String?), style: TextStyle(color: HC.dim)),
+                onTap: () => _pickPrivacy('privacy_sent', t(context, 'pSent')),
+              ),
+              ListTile(
+                leading: Icon(Icons.call_received, color: HC.cyan),
+                title: Text(t(context, 'pReceived')),
+                subtitle: Text(_privLabel(_p['privacy_received'] as String?), style: TextStyle(color: HC.dim)),
+                onTap: () => _pickPrivacy('privacy_received', t(context, 'pReceived')),
               ),
             ]),
     );

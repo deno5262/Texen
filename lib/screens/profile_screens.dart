@@ -172,6 +172,7 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   Map<String, dynamic>? _p;
   bool _blocked = false;
+  Map<String, dynamic>? _stats;
 
   @override
   void initState() {
@@ -183,6 +184,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     try {
       final p = await _db.from('profiles').select().eq('id', widget.userId).single();
       final b = await ChatListRepo.myBlocks();
+      try {
+        final st = await _db.rpc('friend_stats', params: {'uid': widget.userId});
+        _stats = Map<String, dynamic>.from(st as Map);
+      } catch (_) {}
       if (mounted) {
         setState(() {
           _p = Map<String, dynamic>.from(p);
@@ -190,6 +195,59 @@ class _ProfileScreenState extends State<ProfileScreen> {
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _addFriend() async {
+    try {
+      await _db.from('friendships').insert({'requester': _db.auth.currentUser!.id, 'addressee': widget.userId});
+    } catch (_) {}
+    _load();
+  }
+
+  Widget _stat(String label, dynamic v) => Expanded(
+        child: Column(children: [
+          Text(v == null ? '—' : '$v', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 2),
+          Text(label, textAlign: TextAlign.center, style: TextStyle(color: HC.dim, fontSize: 11)),
+        ]),
+      );
+
+  Widget _friendBlock() {
+    final st = _stats;
+    if (st == null) return const SizedBox.shrink();
+    final rel = st['relation'] as String? ?? 'none';
+    Widget chip;
+    if (rel == 'friend') {
+      chip = Chip(
+        avatar: Icon(Icons.check_circle, color: HC.green, size: 18),
+        label: Text(t(context, 'isFriend')),
+        backgroundColor: HC.panel,
+      );
+    } else if (rel == 'sent') {
+      chip = Chip(label: Text(t(context, 'requested')), backgroundColor: HC.panel);
+    } else if (rel == 'received') {
+      chip = Chip(label: Text(t(context, 'wantsToBeFriend')), backgroundColor: HC.panel);
+    } else if (rel == 'none') {
+      chip = ActionChip(
+        avatar: Icon(Icons.add, color: HC.onCyan, size: 18),
+        label: Text(t(context, 'addFriend'), style: TextStyle(color: HC.onCyan)),
+        backgroundColor: HC.cyan,
+        onPressed: _addFriend,
+      );
+    } else {
+      chip = const SizedBox.shrink();
+    }
+    return Column(children: [
+      Center(child: chip),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        child: Row(children: [
+          _stat(t(context, 'pFriends'), st['friends']),
+          _stat(t(context, 'pSent'), st['sent']),
+          _stat(t(context, 'pReceived'), st['received']),
+        ]),
+      ),
+    ]);
   }
 
   Future<void> _nickname() async {
@@ -219,6 +277,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               if (Nick.map[widget.userId] != null)
                 Center(child: Text(p['display_name'] as String, style: TextStyle(color: HC.dim))),
+              const SizedBox(height: 10),
+              _friendBlock(),
               const SizedBox(height: 10),
               if (noteActive(p))
                 Center(

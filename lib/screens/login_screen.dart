@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
+import '../services/errors.dart';
 import '../widgets/hud.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -32,7 +33,13 @@ class _LoginScreenState extends State<LoginScreen> {
         await auth.signInWithPassword(email: _email.text.trim(), password: _pass.text);
       }
     } on AuthException catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      final m = e.message;
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(m.length > 80 ? friendlyError(context, e) : m)));
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(context, e))));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

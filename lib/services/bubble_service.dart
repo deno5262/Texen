@@ -42,6 +42,23 @@ class BubbleService {
     return ok;
   }
 
+  static Future<void> logErr(String e) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('bubble_err', e.length > 160 ? e.substring(0, 160) : e);
+    } catch (_) {}
+  }
+
+  static Future<String?> lastErr() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      return p.getString('bubble_err');
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Shows (or updates) the floating head with a small message pop-up.
   static Future<void> show(String name, {String text = '', String avatar = '', String conv = ''}) async {
     try {
@@ -68,7 +85,9 @@ class BubbleService {
         await Future.delayed(Duration(milliseconds: ms));
         await FlutterOverlayWindow.shareData(payload);
       }
-    } catch (_) {}
+    } catch (e) {
+      logErr('show: $e');
+    }
   }
 
   /// The chat the user tapped on the bubble (opened by the app when it comes to the front).
@@ -94,6 +113,7 @@ class BubbleService {
 /// Entry point of the bubble itself (runs in its own small Flutter view).
 void bubbleMain() {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (d) => BubbleService.logErr('ui: ${d.exceptionAsString()}');
   runApp(const MaterialApp(debugShowCheckedModeBanner: false, home: _Bubble()));
 }
 
@@ -121,15 +141,20 @@ class _BubbleState extends State<_Bubble> {
   String _lastK = '';
   double _hx = 0, _hy = 0; // head position (dp, screen coordinates)
   bool _right = true; // card opens to the left when the head is on the right half
-  late double _sw, _sh; // screen size in dp
+  double _sw = 411, _sh = 890; // screen size in dp
 
   @override
   void initState() {
     super.initState();
-    final v = WidgetsBinding.instance.platformDispatcher.views.first;
-    _sw = v.display.size.width / v.devicePixelRatio;
-    _sh = v.display.size.height / v.devicePixelRatio;
+    try {
+      final v = WidgetsBinding.instance.platformDispatcher.views.first;
+      _sw = v.display.size.width / v.devicePixelRatio;
+      _sh = v.display.size.height / v.devicePixelRatio;
+    } catch (e) {
+      BubbleService.logErr('screen: $e');
+    }
     _restore();
+    Future.delayed(const Duration(milliseconds: 800), _restore); // once more, in case the first move came too early
     FlutterOverlayWindow.overlayListener.listen(_onData);
   }
 
@@ -143,7 +168,11 @@ class _BubbleState extends State<_Bubble> {
       _hy = _sh * 0.35;
     }
     _clampHead();
-    await FlutterOverlayWindow.moveOverlay(OverlayPosition(_hx, _hy));
+    try {
+      await FlutterOverlayWindow.moveOverlay(OverlayPosition(_hx, _hy));
+    } catch (e) {
+      BubbleService.logErr('move: $e');
+    }
   }
 
   void _clampHead() {

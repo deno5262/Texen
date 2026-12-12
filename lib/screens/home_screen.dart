@@ -8,6 +8,7 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/chat_list_repo.dart';
 import '../services/fx.dart';
+import '../services/errors.dart';
 import '../services/local_cache.dart';
 import '../services/lock_service.dart';
 import 'lock_screens.dart';
@@ -132,35 +133,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _loadExtras() async {
     // every part loads on its own: one failing query must not hide stories or my profile
-    String? err;
+    Object? err;
     try {
       await Nick.load();
     } catch (e) {
-      err = 'nick: $e';
+      err = e;
     }
     try {
       final st = await StoryRepo.load();
       if (mounted) setState(() => _stories = st);
     } catch (e) {
-      err = 'stories: $e';
+      err = e;
     }
     try {
       final bl = await ChatListRepo.myBlocks();
       if (mounted) setState(() => _blocks = bl);
     } catch (e) {
-      err = 'blocks: $e';
+      err = e;
     }
     try {
       final me = await _db.from('profiles').select().eq('id', _me).limit(1);
       if (me.isNotEmpty && mounted) setState(() => _meProfile = Map<String, dynamic>.from(me.first));
     } catch (e) {
-      err = 'profile: $e';
+      err = e;
     }
     try {
       final people = await _db.from('profiles').select().neq('id', _me).order('display_name').limit(300);
       if (mounted) setState(() => _people = [for (final p in people) Map<String, dynamic>.from(p)]);
     } catch (e) {
-      err = 'people: $e';
+      err = e;
     }
     if (!mounted) return;
     try {
@@ -173,7 +174,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
     if (err != null && !_errShown) {
       _errShown = true;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Load error → $err'), duration: const Duration(seconds: 8)));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(context, err!))));
     }
   }
 
