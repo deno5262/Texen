@@ -17,7 +17,9 @@ class BubbleService {
     try {
       final p = await SharedPreferences.getInstance();
       await p.reload(); // this may run in the push isolate, with an old cache
-      return p.getBool(_key) ?? false;
+      if (!(p.getBool(_key) ?? false)) return false;
+      // on means: switched on AND Android still lets us draw over other apps (reinstalling resets it)
+      return await FlutterOverlayWindow.isPermissionGranted();
     } catch (_) {
       return false;
     }

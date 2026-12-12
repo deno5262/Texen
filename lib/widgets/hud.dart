@@ -334,6 +334,7 @@ class HudField extends StatefulWidget {
   final Widget? suffix;
   final Widget? prefix;
   final bool autofocus;
+  final FocusNode? focusNode;
 
   const HudField({
     super.key,
@@ -350,6 +351,7 @@ class HudField extends StatefulWidget {
     this.suffix,
     this.prefix,
     this.autofocus = false,
+    this.focusNode,
   });
 
   @override
@@ -386,6 +388,7 @@ class _HudFieldState extends State<HudField> {
       controller: widget.controller,
       obscureText: widget.obscure,
       autofocus: widget.autofocus,
+      focusNode: widget.focusNode,
       keyboardType: widget.keyboardType,
       textCapitalization: widget.capitalization,
       minLines: widget.obscure ? 1 : widget.minLines,

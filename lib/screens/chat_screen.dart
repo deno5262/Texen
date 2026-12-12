@@ -108,6 +108,9 @@ class ChatBody extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatBody> {
   final _input = TextEditingController();
+  final _inputFocus = FocusNode();
+  final List<double> _amps = [];
+  StreamSubscription? _ampSub;
   final _scroll = ScrollController();
   final List<Map<String, dynamic>> _messages = []; // newest first
   Map<String, List<Map<String, dynamic>>> _reactions = {};
@@ -581,6 +584,9 @@ class _ChatScreenState extends State<ChatBody> {
       final path = '${Directory.systemTemp.path}/rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
       await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: path);
       Fx.tap();
+      _amps.clear();
+      _ampSub?.cancel();
+      _ampSub = _recorder.onAmplitudeChanged(const Duration(milliseconds: 100)).listen((a) => _amps.add(a.current));
       setState(() {
         _recording = true;
         _recSecs = 0;
@@ -593,6 +599,24 @@ class _ChatScreenState extends State<ChatBody> {
     }
   }
 
+  /// 40 bars, one digit (0-9) each: how loud the voice was in that slice of the recording.
+  String _encodeWave(List<double> a) {
+    if (a.isEmpty) return '';
+    const n = 40;
+    final out = StringBuffer();
+    for (var i = 0; i < n; i++) {
+      final from = (i * a.length / n).floor();
+      final to = math.max(from + 1, ((i + 1) * a.length / n).floor()).clamp(0, a.length).toInt();
+      var peak = -160.0;
+      for (var j = from; j < to && j < a.length; j++) {
+        if (a[j] > peak) peak = a[j];
+      }
+      final v = ((peak + 50) / 50).clamp(0.0, 1.0); // -50 dB (quiet) .. 0 dB (loud)
+      out.write((v * 9).round());
+    }
+    return out.toString();
+  }
+
   Future<void> _rm(String path) async {
     try {
       await File(path).delete();
@@ -603,6 +627,9 @@ class _ChatScreenState extends State<ChatBody> {
     _recTimer?.cancel();
     final secs = _recSecs;
     String? path;
+    _ampSub?.cancel();
+    _ampSub = null;
+    final wave = _encodeWave(_amps);
     try {
       path = await _recorder.stop();
     } catch (_) {}
@@ -616,7 +643,7 @@ class _ChatScreenState extends State<ChatBody> {
       final bytes = await File(path).readAsBytes();
       final up = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}.m4a';
       await Media.upload('chat-media', up, bytes, 'audio/mp4');
-      await _insert({'kind': 'voice', 'body': '🎤 Voice message', 'media_url': up, 'duration_ms': secs * 1000});
+      await _insert({'kind': 'voice', 'body': '🎤 Voice message', 'media_url': up, 'duration_ms': secs * 1000, 'wave': wave});
     } catch (_) {
       _snack('failed');
     }
@@ -1069,6 +1096,9 @@ class _ChatScreenState extends State<ChatBody> {
                             close();
                             setState(() {
                               _replyTo = m;
+        Future.delayed(const Duration(milliseconds: 60), () {
+          if (mounted) _inputFocus.requestFocus();
+        });
                               _editing = null;
                             });
                           }),
@@ -1197,6 +1227,8 @@ class _ChatScreenState extends State<ChatBody> {
     if (PushService.activeConversationId == _info.id) PushService.activeConversationId = null;
     _player.dispose();
     _recorder.dispose();
+    _ampSub?.cancel();
+    _inputFocus.dispose();
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -1607,6 +1639,9 @@ class _ChatScreenState extends State<ChatBody> {
       fromRight: mine,
       onReply: () => setState(() {
         _replyTo = m;
+        Future.delayed(const Duration(milliseconds: 60), () {
+          if (mounted) _inputFocus.requestFocus();
+        });
         _editing = null;
       }),
       child: GestureDetector(
@@ -1668,6 +1703,21 @@ class _ChatScreenState extends State<ChatBody> {
     );
   }
 
+  /// bar heights 0..1; old messages without a stored wave get a stable pseudo-random shape
+  List<double> _waveOf(Map<String, dynamic> m) {
+    final w = m['wave'] as String?;
+    if (w != null && w.length >= 8) {
+      return [for (final c in w.codeUnits) ((c - 48).clamp(0, 9)) / 9.0];
+    }
+    var h = (m['id'] as String).hashCode;
+    final out = <double>[];
+    for (var i = 0; i < 40; i++) {
+      h = (h * 1103515245 + 12345) & 0x7fffffff;
+      out.add(0.2 + (h % 1000) / 1000 * 0.8);
+    }
+    return out;
+  }
+
   Widget _voiceTile(Map<String, dynamic> m, Color fg) {
     final id = m['id'] as String;
     final playing = _playingId == id && _isPlaying;
@@ -1684,7 +1734,10 @@ class _ChatScreenState extends State<ChatBody> {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: LinearProgressIndicator(value: progress, color: fg, backgroundColor: fg.withOpacity(0.25)),
+          child: SizedBox(
+            height: 30,
+            child: CustomPaint(painter: _WavePainter(_waveOf(m), progress, fg)),
+          ),
         ),
         const SizedBox(width: 8),
         Text(_mmss(total.inSeconds), style: TextStyle(color: fg, fontSize: 12)),
@@ -1762,6 +1815,7 @@ class _ChatScreenState extends State<ChatBody> {
             key: _fieldKey,
             child: HudField(
               controller: _input,
+              focusNode: _inputFocus,
               hint: t(context, 'message'),
               pill: true,
               minLines: 1,
@@ -1938,4 +1992,33 @@ class _SwipeToReplyState extends State<SwipeToReply> with SingleTickerProviderSt
       ]),
     );
   }
+}
+
+
+class _WavePainter extends CustomPainter {
+  final List<double> bars;
+  final double progress;
+  final Color color;
+  _WavePainter(this.bars, this.progress, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final n = bars.length;
+    if (n == 0) return;
+    final slot = size.width / n;
+    final w = math.max(2.0, slot * 0.55);
+    for (var i = 0; i < n; i++) {
+      final h = math.max(4.0, bars[i] * size.height);
+      final x = i * slot + slot / 2;
+      final played = (i + 0.5) / n <= progress;
+      final paint = Paint()
+        ..color = color.withOpacity(played ? 1.0 : 0.4)
+        ..strokeWidth = w
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(x, size.height / 2 - h / 2), Offset(x, size.height / 2 + h / 2), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WavePainter o) => o.progress != progress || o.bars != bars || o.color != color;
 }

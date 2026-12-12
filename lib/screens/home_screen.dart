@@ -128,28 +128,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  bool _errShown = false;
+
   Future<void> _loadExtras() async {
+    // every part loads on its own: one failing query must not hide stories or my profile
+    String? err;
     try {
       await Nick.load();
+    } catch (e) {
+      err = 'nick: $e';
+    }
+    try {
       final st = await StoryRepo.load();
+      if (mounted) setState(() => _stories = st);
+    } catch (e) {
+      err = 'stories: $e';
+    }
+    try {
       final bl = await ChatListRepo.myBlocks();
-      final me = await _db.from('profiles').select().eq('id', _me).single();
+      if (mounted) setState(() => _blocks = bl);
+    } catch (e) {
+      err = 'blocks: $e';
+    }
+    try {
+      final me = await _db.from('profiles').select().eq('id', _me).limit(1);
+      if (me.isNotEmpty && mounted) setState(() => _meProfile = Map<String, dynamic>.from(me.first));
+    } catch (e) {
+      err = 'profile: $e';
+    }
+    try {
       final people = await _db.from('profiles').select().neq('id', _me).order('display_name').limit(300);
-      if (mounted) {
-        setState(() {
-          _stories = st;
-          _blocks = bl;
-          _meProfile = Map<String, dynamic>.from(me);
-          _people = [for (final p in people) Map<String, dynamic>.from(p)];
-        });
-        LocalCache.put('extras', {
-          'me': _meProfile,
-          'people': _people,
-          'stories': [for (final g in _stories) {'user': g.user, 'stories': g.stories}],
-          'nicks': Nick.map,
-        });
-      }
+      if (mounted) setState(() => _people = [for (final p in people) Map<String, dynamic>.from(p)]);
+    } catch (e) {
+      err = 'people: $e';
+    }
+    if (!mounted) return;
+    try {
+      LocalCache.put('extras', {
+        'me': _meProfile,
+        'people': _people,
+        'stories': [for (final g in _stories) {'user': g.user, 'stories': g.stories}],
+        'nicks': Nick.map,
+      });
     } catch (_) {}
+    if (err != null && !_errShown) {
+      _errShown = true;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Load error → $err'), duration: const Duration(seconds: 8)));
+    }
   }
 
   String _subtitle(ChatPreview c) {
