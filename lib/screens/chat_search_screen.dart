@@ -160,21 +160,7 @@ class _ChatSearchScreenState extends State<ChatSearchScreen> {
                       title: Text((m['body'] as String?) ?? '', maxLines: 3, overflow: TextOverflow.ellipsis),
                       subtitle: Text('$who · ${fmt.format(DateTime.parse(m['created_at'] as String).toLocal())}',
                           style: TextStyle(color: HC.dim, fontSize: 12)),
-                      onTap: () => showModalBottomSheet(
-                        context: context,
-                        backgroundColor: HC.panel,
-                        builder: (_) => SafeArea(
-                          child: Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text('$who · ${fmt.format(DateTime.parse(m['created_at'] as String).toLocal())}',
-                                  style: TextStyle(color: HC.dim, fontSize: 12)),
-                              const SizedBox(height: 10),
-                              SelectableText((m['body'] as String?) ?? '', style: const TextStyle(fontSize: 17)),
-                            ]),
-                          ),
-                        ),
-                      ),
+                      onTap: () => Navigator.pop(context, m),
                     );
                   },
                 ),

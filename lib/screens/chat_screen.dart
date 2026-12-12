@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 import 'dart:io';
 
@@ -277,6 +278,7 @@ class _ChatScreenState extends State<ChatBody> {
               if (uid == null || uid == _me || !mounted) return;
               _typers[uid]?.cancel();
               if (payload['typing'] == true) {
+                if (!_typerNames.containsKey(uid)) Fx.tap(); // soft tick when someone starts typing
                 setState(() => _typerNames[uid] = (payload['name'] as String?) ?? '');
                 _typers[uid] = Timer(const Duration(seconds: 4), () {
                   if (mounted) setState(() => _typerNames.remove(uid));
@@ -432,11 +434,26 @@ class _ChatScreenState extends State<ChatBody> {
     }
   }
 
+  /// Three bouncing dots under the last message, like Messenger.
+  Widget _typingBubble() {
+    final other = _info.isGroup ? null : _info.other(_me);
+    final first = _typerNames.keys.isEmpty ? null : _info.member(_typerNames.keys.first);
+    final who = other ?? first;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 4, 0, 6),
+      child: Row(children: [
+        Avatar(url: who?['avatar_url'] as String?, name: (who?['display_name'] as String?) ?? '?', radius: 12),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(color: HC.panel2, borderRadius: BorderRadius.circular(18)),
+          child: const TypingDots(),
+        ),
+      ]),
+    );
+  }
+
   String _status() {
-    if (_typerNames.isNotEmpty) {
-      if (!_info.isGroup) return t(context, 'typingDots');
-      return t(context, 'isTyping').replaceAll('{n}', _typerNames.values.first);
-    }
     if (_info.isGroup) return '${_info.members.length} ${t(context, 'members')}';
     final other = _info.other(_me)?['id'] as String?;
     final s = other == null ? null : PresenceService.instance.stateOf(other);
@@ -1251,8 +1268,11 @@ class _ChatScreenState extends State<ChatBody> {
           ],
           IconButton(
               icon: const Icon(Icons.search),
-              onPressed: () => Navigator.push(
-                  context, MaterialPageRoute(builder: (_) => ChatSearchScreen(info: _info)))),
+              onPressed: () async {
+                final hit = await Navigator.push<Map<String, dynamic>>(
+                    context, MaterialPageRoute(builder: (_) => ChatSearchScreen(info: _info)));
+                if (hit != null) _jumpTo(hit);
+              }),
           IconButton(icon: const Icon(Icons.info_outline), onPressed: _showInfo),
         ],
       ),
@@ -1284,8 +1304,14 @@ class _ChatScreenState extends State<ChatBody> {
             controller: _scroll,
             reverse: true,
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-            itemCount: _visible.length,
-            itemBuilder: (_, i) => _row(i),
+            itemCount: _visible.length + (_typerNames.isNotEmpty ? 1 : 0),
+            itemBuilder: (_, i) {
+              if (_typerNames.isNotEmpty) {
+                if (i == 0) return _typingBubble();
+                return _row(i - 1);
+              }
+              return _row(i);
+            },
           ),
         ),
         SafeArea(
@@ -1333,8 +1359,61 @@ class _ChatScreenState extends State<ChatBody> {
           child: Text(DateFormat('d MMM yyyy, h:mm a').format(created),
               style: TextStyle(color: HC.dim, fontSize: 12)),
         ),
-      _bubble(i, vis, m, created, selected),
+      AnimatedContainer(
+        key: _msgKeys.putIfAbsent(m['id'] as String, () => GlobalKey()),
+        duration: const Duration(milliseconds: 300),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          color: _highlightId == m['id'] ? const Color(0x55FFD54F) : Colors.transparent,
+        ),
+        child: _bubble(i, vis, m, created, selected),
+      ),
     ]);
+  }
+
+  final Map<String, GlobalKey> _msgKeys = {};
+  String? _highlightId;
+
+  /// Go to a message found by the search: load from its date if needed, scroll there and flash it.
+  Future<void> _jumpTo(Map<String, dynamic> target) async {
+    final id = target['id'] as String;
+    if (!_messages.any((x) => x['id'] == id)) {
+      try {
+        final rows = await _db
+            .from('messages')
+            .select()
+            .eq('conversation_id', _info.id)
+            .gte('created_at', target['created_at'] as String)
+            .order('created_at', ascending: false)
+            .limit(600);
+        if (!mounted) return;
+        setState(() {
+          _messages
+            ..clear()
+            ..addAll([for (final r in rows) Map<String, dynamic>.from(r)]);
+          _hasMore = true;
+        });
+      } catch (_) {
+        return;
+      }
+    }
+    setState(() => _highlightId = id);
+    for (var k = 0; k < 10; k++) {
+      await Future.delayed(const Duration(milliseconds: 120));
+      if (!mounted) return;
+      final ctx = _msgKeys[id]?.currentContext;
+      if (ctx != null) {
+        await Scrollable.ensureVisible(ctx, alignment: 0.5, duration: const Duration(milliseconds: 300));
+        break;
+      }
+      final idx = _visible.indexWhere((x) => x['id'] == id);
+      if (idx >= 0 && _scroll.hasClients) {
+        _scroll.jumpTo((idx * (70.0 + k * 25)).clamp(0.0, _scroll.position.maxScrollExtent).toDouble());
+      }
+    }
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted && _highlightId == id) setState(() => _highlightId = null);
+    });
   }
 
   bool _isEmojiOnly(String b) {
@@ -1523,10 +1602,18 @@ class _ChatScreenState extends State<ChatBody> {
       }
     }
 
-    final bubble = GestureDetector(
-      onTap: () => setState(() => _selectedId = selected ? null : m['id'] as String),
-      onLongPress: deleted ? null : () => _showMenu(m),
-      child: _bubbleBox(m, mine, prevSame: prevSame, nextSame: nextSame),
+    final bubble = SwipeToReply(
+      enabled: !deleted,
+      fromRight: mine,
+      onReply: () => setState(() {
+        _replyTo = m;
+        _editing = null;
+      }),
+      child: GestureDetector(
+        onTap: () => setState(() => _selectedId = selected ? null : m['id'] as String),
+        onLongPress: deleted ? null : () => _showMenu(m),
+        child: _bubbleBox(m, mine, prevSame: prevSame, nextSame: nextSame),
+      ),
     );
 
     final column = Column(
@@ -1744,6 +1831,111 @@ class _FullImage extends StatelessWidget {
       backgroundColor: Colors.black,
       appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0),
       body: Center(child: InteractiveViewer(child: Image.network(url))),
+    );
+  }
+}
+
+
+class TypingDots extends StatefulWidget {
+  const TypingDots({super.key});
+  @override
+  State<TypingDots> createState() => _TypingDotsState();
+}
+
+class _TypingDotsState extends State<TypingDots> with SingleTickerProviderStateMixin {
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, __) => Row(mainAxisSize: MainAxisSize.min, children: [
+        for (var i = 0; i < 3; i++)
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 2.5),
+            width: 8,
+            height: 8,
+            transform: Matrix4.translationValues(0, -4 * math.max(0.0, math.sin((_c.value * 2 * math.pi) - i * 0.9)), 0),
+            decoration: BoxDecoration(shape: BoxShape.circle, color: HC.dim),
+          ),
+      ]),
+    );
+  }
+}
+
+
+/// Drag a message sideways to reply to it (like Messenger).
+class SwipeToReply extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onReply;
+  final bool enabled;
+  final bool fromRight; // my messages sit on the right, so they are dragged to the left
+  const SwipeToReply({super.key, required this.child, required this.onReply, this.enabled = true, this.fromRight = false});
+  @override
+  State<SwipeToReply> createState() => _SwipeToReplyState();
+}
+
+class _SwipeToReplyState extends State<SwipeToReply> with SingleTickerProviderStateMixin {
+  double _dx = 0;
+  bool _fired = false;
+  late final AnimationController _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 180))
+    ..addListener(() => setState(() => _dx = _from * (1 - Curves.easeOut.transform(_back.value))));
+  double _from = 0;
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    final dir = widget.fromRight ? -1.0 : 1.0;
+    final progress = (_dx.abs() / 64).clamp(0.0, 1.0).toDouble();
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: (_) {
+        _back.stop();
+        _fired = false;
+      },
+      onHorizontalDragUpdate: (d) {
+        var v = _dx + d.delta.dx;
+        v = widget.fromRight ? v.clamp(-90.0, 0.0).toDouble() : v.clamp(0.0, 90.0).toDouble();
+        setState(() => _dx = v);
+        if (!_fired && _dx.abs() >= 64) {
+          _fired = true;
+          HapticFeedback.mediumImpact();
+        }
+      },
+      onHorizontalDragEnd: (_) {
+        if (_fired) widget.onReply();
+        _from = _dx;
+        _back.forward(from: 0);
+      },
+      onHorizontalDragCancel: () {
+        _from = _dx;
+        _back.forward(from: 0);
+      },
+      child: Stack(alignment: widget.fromRight ? Alignment.centerRight : Alignment.centerLeft, children: [
+        Positioned.fill(
+          child: Align(
+            alignment: widget.fromRight ? Alignment.centerRight : Alignment.centerLeft,
+            child: Opacity(
+              opacity: progress,
+              child: Icon(Icons.reply, color: HC.cyan, size: 22 * (0.6 + 0.4 * progress)),
+            ),
+          ),
+        ),
+        Transform.translate(offset: Offset(_dx * dir.abs(), 0), child: widget.child),
+      ]),
     );
   }
 }

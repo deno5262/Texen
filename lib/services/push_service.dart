@@ -10,6 +10,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config.dart';
+import 'fx.dart';
 import 'lock_service.dart';
 import 'bubble_service.dart';
 
@@ -56,6 +57,17 @@ Future<void> _initLocal() async {
         'Messages',
         description: 'New message notifications',
         importance: Importance.max,
+      ));
+  // used when the floating bubble is on: the message only sits in the shade, no pop-up and no second sound
+  await _local
+      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      ?.createNotificationChannel(const AndroidNotificationChannel(
+        'textgen_quiet',
+        'Messages (with bubble)',
+        description: 'Quiet message notifications while the floating bubble is on',
+        importance: Importance.low,
+        playSound: false,
+        enableVibration: false,
       ));
 }
 
@@ -166,17 +178,19 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
     groupConversation: isGroup,
     messages: [Message(text, DateTime.now(), person)],
   );
+  final quiet = await BubbleService.isOn();
   await _local.show(
     conv.hashCode & 0x7fffffff,
     title,
     shownBody,
     NotificationDetails(
       android: AndroidNotificationDetails(
-        _channelId,
-        'Messages',
+        quiet ? 'textgen_quiet' : _channelId,
+        quiet ? 'Messages (with bubble)' : 'Messages',
         channelDescription: 'New message notifications',
-        importance: Importance.max,
-        priority: Priority.max,
+        importance: quiet ? Importance.low : Importance.max,
+        priority: quiet ? Priority.low : Priority.max,
+        playSound: !quiet,
         ticker: title,
         icon: _icon,
         visibility: NotificationVisibility.public,
@@ -242,7 +256,8 @@ class PushService {
       try {
         FirebaseMessaging.onMessage.listen((m) {
           if (m.data['type'] == 'call') return; // the open app already gets it live
-          if (m.data['conversation_id'] != activeConversationId) _showFromData(m.data);
+          // app is open: no notification and no bubble, just a different sound for another chat
+          if (m.data['conversation_id'] != activeConversationId) Fx.ping();
           Supabase.instance.client.rpc('mark_delivered').catchError((_) => null);
         });
       } catch (e) {

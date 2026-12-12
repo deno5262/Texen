@@ -143,8 +143,8 @@ class _BubbleState extends State<_Bubble> {
       await const AndroidIntent(
         action: 'android.intent.action.MAIN',
         package: 'com.texgen.texgen',
-        category: 'android.intent.category.LAUNCHER',
-        flags: <int>[Flag.FLAG_ACTIVITY_NEW_TASK],
+        componentName: 'com.texgen.texgen.MainActivity',
+        flags: <int>[Flag.FLAG_ACTIVITY_NEW_TASK, Flag.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED],
       ).launch();
     } catch (_) {}
     await FlutterOverlayWindow.closeOverlay();
@@ -153,7 +153,15 @@ class _BubbleState extends State<_Bubble> {
   Widget _head() {
     final letter = _name.isEmpty ? 'T' : _name.characters.first.toUpperCase();
     final fallback = Text(letter, style: const TextStyle(fontSize: 30, color: Color(0xFF4DD0FF), fontWeight: FontWeight.w800));
-    return GestureDetector(
+    return Listener(
+      onPointerUp: (_) async {
+        await Future.delayed(const Duration(milliseconds: 250));
+        try {
+          final pos = await FlutterOverlayWindow.getOverlayPosition();
+          if (pos.y < 40) await FlutterOverlayWindow.moveOverlay(OverlayPosition(pos.x, 40));
+        } catch (_) {}
+      },
+      child: GestureDetector(
       onTap: () {
         HapticFeedback.selectionClick();
         _open();
@@ -192,6 +200,7 @@ class _BubbleState extends State<_Bubble> {
               ),
             ),
         ]),
+      ),
       ),
     );
   }

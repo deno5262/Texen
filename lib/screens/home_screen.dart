@@ -51,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _loadExtras();
     PresenceService.instance.addListener(_onPresence);
     LockService.instance.addListener(_onPresence);
+    StoryUploader.instance.addListener(_uploaderChanged);
     _ch = _db
         .channel('home-feed')
         .onPostgresChanges(
@@ -84,6 +85,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     PresenceService.instance.removeListener(_onPresence);
     LockService.instance.removeListener(_onPresence);
+    StoryUploader.instance.removeListener(_uploaderChanged);
     if (_ch != null) _db.removeChannel(_ch!);
     _searchCtl.dispose();
     super.dispose();
@@ -287,8 +289,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       MaterialPageRoute(fullscreenDialog: true, builder: (_) => StoryComposeScreen(file: x!, video: isVideo)),
     );
     if (!mounted || ok != true) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyPosted'))));
-    _loadExtras();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyUploading'))));
+  }
+
+  void _uploaderChanged() {
+    final u = StoryUploader.instance;
+    if (!mounted) return;
+    setState(() {});
+    if (!u.busy && u.justDone) {
+      u.justDone = false;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'storyPosted'))));
+      _loadExtras();
+    } else if (!u.busy && u.lastError != null) {
+      final e = u.lastError!;
+      u.lastError = null;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${t(context, 'failed')}: $e')));
+    }
   }
 
   Future<void> _viewStory(int index) async {
@@ -630,9 +646,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         children: [
           // me: profile photo with "+" (story) and my note bubble on top
           _storyItem(
-            label: myIndex >= 0 ? t(context, 'yourStory') : t(context, 'addStory'),
+            label: StoryUploader.instance.busy
+                ? '${((StoryUploader.instance.progress ?? 0) * 100).round()}%'
+                : (myIndex >= 0 ? t(context, 'yourStory') : t(context, 'addStory')),
             onTap: myIndex >= 0 ? () => _viewStory(myIndex) : _addStory,
-            child: _bubbleAvatar(
+            child: _withProgress(_bubbleAvatar(
               _meProfile,
               ring: myIndex >= 0,
               note: myNote,
@@ -645,7 +663,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 }
               },
               onPlus: _addStory,
-            ),
+            )),
           ),
           for (final id in order)
             if (byId[id] != null)
@@ -752,6 +770,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _withProgress(Widget child) {
+    final p = StoryUploader.instance.progress;
+    if (p == null) return child;
+    return Stack(alignment: Alignment.center, children: [
+      child,
+      Positioned(
+        bottom: 0,
+        child: SizedBox(
+          width: 64,
+          height: 64,
+          child: CircularProgressIndicator(value: p <= 0 ? null : p, strokeWidth: 4, color: HC.cyan, backgroundColor: HC.panel2),
+        ),
+      ),
+    ]);
+  }
+
   Widget _storyItem({required String label, required VoidCallback onTap, VoidCallback? onLongPress, required Widget child}) {
     return GestureDetector(
       onTap: onTap,
@@ -822,45 +856,164 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _peopleTab() {
-    final sorted = [..._people]..sort((a, b) {
-        final ao = PresenceService.instance.isOnline(a['id'] as String) ? 0 : 1;
-        final bo = PresenceService.instance.isOnline(b['id'] as String) ? 0 : 1;
-        if (ao != bo) return ao - bo;
-        return (a['display_name'] as String).compareTo(b['display_name'] as String);
+  // ---------- friends ----------
+  List<Map<String, dynamic>> _everyone = [];
+  List<Map<String, dynamic>> _friendRows = [];
+  bool _friendsAsked = false;
+
+  Future<void> _loadFriends() async {
+    try {
+      final db = Supabase.instance.client;
+      final fr = await db.from('friendships').select();
+      final ids = <String>{};
+      for (final r in fr) {
+        ids.add(r['requester'] as String);
+        ids.add(r['addressee'] as String);
+      }
+      final people = await db.from('profiles').select('id, display_name, avatar_url, bio').neq('id', _me).limit(300);
+      if (!mounted) return;
+      setState(() {
+        _friendRows = [for (final r in fr) Map<String, dynamic>.from(r)];
+        _everyone = [for (final r in people) Map<String, dynamic>.from(r)];
       });
+    } catch (_) {}
+  }
+
+  /// 'friend' | 'sent' | 'received' | null
+  String? _relation(String id) {
+    for (final r in _friendRows) {
+      final other = r['requester'] == _me ? r['addressee'] : r['requester'];
+      if (other != id) continue;
+      if (r['status'] == 'accepted') return 'friend';
+      return r['requester'] == _me ? 'sent' : 'received';
+    }
+    return null;
+  }
+
+  Future<void> _sendRequest(String id) async {
+    try {
+      await Supabase.instance.client.from('friendships').insert({'requester': _me, 'addressee': id});
+    } catch (_) {}
+    _loadFriends();
+  }
+
+  Future<void> _answerRequest(String id, bool accept) async {
+    final db = Supabase.instance.client;
+    try {
+      if (accept) {
+        await db.from('friendships').update({'status': 'accepted'}).eq('requester', id).eq('addressee', _me);
+      } else {
+        await db.from('friendships').delete().eq('requester', id).eq('addressee', _me);
+      }
+    } catch (_) {}
+    _loadFriends();
+  }
+
+  Future<void> _cancelRequest(String id) async {
+    try {
+      await Supabase.instance.client.from('friendships').delete().eq('requester', _me).eq('addressee', id);
+    } catch (_) {}
+    _loadFriends();
+  }
+
+  Widget _personTile(Map<String, dynamic> p) {
+    final id = p['id'] as String;
+    final rel = _relation(id);
+    final online = PresenceService.instance.isOnline(id);
+    Widget? trailing;
+    if (rel == 'friend') {
+      trailing = IconButton(icon: Icon(Icons.chat_bubble_outline, color: HC.cyan), onPressed: () => _openUser(p));
+    } else if (rel == 'sent') {
+      trailing = TextButton(onPressed: () => _cancelRequest(id), child: Text(t(context, 'requested')));
+    } else if (rel == 'received') {
+      trailing = Row(mainAxisSize: MainAxisSize.min, children: [
+        IconButton(icon: Icon(Icons.check_circle, color: HC.green), onPressed: () => _answerRequest(id, true)),
+        IconButton(icon: Icon(Icons.cancel_outlined, color: HC.red), onPressed: () => _answerRequest(id, false)),
+      ]);
+    } else {
+      trailing = IconButton(
+        icon: Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(shape: BoxShape.circle, color: HC.cyan),
+          child: Icon(Icons.add, size: 18, color: HC.onCyan),
+        ),
+        tooltip: t(context, 'addFriend'),
+        onPressed: () => _sendRequest(id),
+      );
+    }
+    return ListTile(
+      leading: Avatar(url: p['avatar_url'] as String?, name: (p['display_name'] as String?) ?? '?', radius: 26, online: online),
+      title: Text(Nick.of(p)),
+      subtitle: Text(
+          rel == 'received'
+              ? t(context, 'wantsToBeFriend')
+              : (online ? t(context, 'online') : t(context, 'offline')),
+          style: TextStyle(color: rel == 'received' ? HC.cyan : (online ? HC.green : HC.dim), fontSize: 12)),
+      trailing: trailing,
+      onTap: () => _openUser(p),
+    );
+  }
+
+  Widget _sectionTitle(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        child: Text(text, style: TextStyle(color: HC.dim, fontWeight: FontWeight.w600, fontSize: 13)),
+      );
+
+  Widget _peopleTab() {
+    if (!_friendsAsked) {
+      _friendsAsked = true;
+      _loadFriends();
+    }
+    int cmp(Map<String, dynamic> a, Map<String, dynamic> b) {
+      final ao = PresenceService.instance.isOnline(a['id'] as String) ? 0 : 1;
+      final bo = PresenceService.instance.isOnline(b['id'] as String) ? 0 : 1;
+      if (ao != bo) return ao - bo;
+      return ((a['display_name'] as String?) ?? '').compareTo((b['display_name'] as String?) ?? '');
+    }
+
+    final requests = _everyone.where((p) => _relation(p['id'] as String) == 'received').toList()..sort(cmp);
+    final friends = _everyone.where((p) => _relation(p['id'] as String) == 'friend').toList()..sort(cmp);
+    final others = _everyone.where((p) {
+      final r = _relation(p['id'] as String);
+      return r == null || r == 'sent';
+    }).toList()
+      ..sort(cmp);
     return Column(children: [
       _header(t(context, 'people'), actions: [
         IconButton(icon: const Icon(Icons.person_add_alt_1), onPressed: _findPeople),
       ]),
       Expanded(
-        child: sorted.isEmpty
-            ? Center(child: Text(t(context, 'noOne'), style: TextStyle(color: HC.dim)))
-            : ListView(children: [
-                _storiesRow(),
-                ListTile(
-                  leading: CircleAvatar(radius: 26, backgroundColor: HC.panel2, child: Icon(Icons.search, color: HC.cyan)),
-                  title: Text(t(context, 'addFriend')),
-                  subtitle: Text(t(context, 'findDesc'), style: TextStyle(color: HC.dim, fontSize: 12)),
-                  onTap: _findPeople,
-                ),
-                Divider(color: HC.border),
-                for (final p in sorted)
-                  ListTile(
-                    leading: Avatar(
-                        url: p['avatar_url'] as String?,
-                        name: p['display_name'] as String,
-                        radius: 26,
-                        online: PresenceService.instance.isOnline(p['id'] as String)),
-                    title: Text(Nick.of(p)),
-                    subtitle: Text(
-                        PresenceService.instance.isOnline(p['id'] as String) ? t(context, 'online') : t(context, 'offline'),
-                        style: TextStyle(
-                            color: PresenceService.instance.isOnline(p['id'] as String) ? HC.green : HC.dim,
-                            fontSize: 12)),
-                    onTap: () => _openUser(p),
-                  ),
-              ]),
+        child: RefreshIndicator(
+          color: HC.cyan,
+          onRefresh: _loadFriends,
+          child: ListView(children: [
+            _storiesRow(),
+            ListTile(
+              leading: CircleAvatar(radius: 26, backgroundColor: HC.panel2, child: Icon(Icons.search, color: HC.cyan)),
+              title: Text(t(context, 'addFriend')),
+              subtitle: Text(t(context, 'findDesc'), style: TextStyle(color: HC.dim, fontSize: 12)),
+              onTap: _findPeople,
+            ),
+            Divider(color: HC.border),
+            if (requests.isNotEmpty) ...[
+              _sectionTitle('${t(context, 'friendRequests')} (${requests.length})'),
+              for (final p in requests) _personTile(p),
+            ],
+            if (friends.isNotEmpty) ...[
+              _sectionTitle(t(context, 'friends')),
+              for (final p in friends) _personTile(p),
+            ],
+            if (others.isNotEmpty) ...[
+              _sectionTitle(t(context, 'peopleYouMayKnow')),
+              for (final p in others) _personTile(p),
+            ],
+            if (_everyone.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(40),
+                child: Center(child: Text(t(context, 'noOne'), style: TextStyle(color: HC.dim))),
+              ),
+          ]),
+        ),
       ),
     ]);
   }

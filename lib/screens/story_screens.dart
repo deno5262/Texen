@@ -11,7 +11,9 @@ import 'package:video_player/video_player.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../services/chat_list_repo.dart';
+import '../config.dart';
 import '../services/dm_service.dart';
+import '../services/fx.dart';
 import '../services/media_service.dart';
 import '../widgets/hud.dart';
 
@@ -77,6 +79,67 @@ class StoryRepo {
   }
 }
 
+/// Uploads a story in the background and reports real progress (0..1).
+class StoryUploader extends ChangeNotifier {
+  StoryUploader._();
+  static final instance = StoryUploader._();
+
+  double? progress; // null = nothing uploading
+  String? lastError;
+  bool justDone = false;
+  bool get busy => progress != null;
+
+  Future<void> start(XFile x, {required bool video, required int durationS}) async {
+    if (busy) return;
+    progress = 0;
+    lastError = null;
+    justDone = false;
+    notifyListeners();
+    try {
+      final db = Supabase.instance.client;
+      final len = await x.length();
+      if (len > StoryRepo.maxBytes) throw 'tooBig';
+      final me = db.auth.currentUser!.id;
+      final lower = x.path.toLowerCase();
+      final ext = video ? (lower.endsWith('.mov') ? 'mov' : 'mp4') : 'jpg';
+      final path = '$me/${DateTime.now().microsecondsSinceEpoch}.$ext';
+      final ct = video ? (ext == 'mov' ? 'video/quicktime' : 'video/mp4') : 'image/jpeg';
+      final token = db.auth.currentSession?.accessToken ?? AppConfig.supabaseAnonKey;
+
+      final client = HttpClient();
+      final req = await client.postUrl(Uri.parse('${AppConfig.supabaseUrl}/storage/v1/object/stories/$path'));
+      req.headers.set('Authorization', 'Bearer $token');
+      req.headers.set('apikey', AppConfig.supabaseAnonKey);
+      req.headers.set('Content-Type', ct);
+      req.contentLength = len;
+      var sent = 0;
+      await for (final chunk in File(x.path).openRead()) {
+        req.add(chunk);
+        sent += chunk.length;
+        await req.flush();
+        progress = (sent / len).clamp(0.0, 0.97).toDouble();
+        notifyListeners();
+      }
+      final res = await req.close();
+      final body = await res.transform(const SystemEncoding().decoder).join();
+      client.close();
+      if (res.statusCode < 200 || res.statusCode >= 300) throw 'upload ${res.statusCode} $body';
+      await db.from('stories').insert({
+        'user_id': me,
+        'media_path': path,
+        'media_type': video ? 'video' : 'image',
+        'duration_s': durationS,
+      });
+      justDone = true;
+      Fx.ping();
+    } catch (e) {
+      lastError = '$e';
+    }
+    progress = null;
+    notifyListeners();
+  }
+}
+
 // ---------------------------------------------------------------- compose
 class StoryComposeScreen extends StatefulWidget {
   final XFile file;
@@ -118,7 +181,9 @@ class _StoryComposeScreenState extends State<StoryComposeScreen> {
       _error = null;
     });
     try {
-      await StoryRepo.post(widget.file, video: widget.video, durationS: _seconds);
+      if ((await widget.file.length()) > StoryRepo.maxBytes) throw 'tooBig';
+      // upload continues in the background; the progress shows on the "story" button at the top
+      StoryUploader.instance.start(widget.file, video: widget.video, durationS: _seconds);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
