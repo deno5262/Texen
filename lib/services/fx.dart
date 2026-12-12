@@ -117,6 +117,34 @@ class Fx {
     if (sound) _play('recv.wav', 0.7);
   }
 
+  /// Notification tones the person can choose from.
+  static const tones = ['system', 'ping', 'chime', 'bell', 'drop', 'knock', 'pulse', 'sparkle', 'off'];
+
+  static Future<String> getTone() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      return p.getString('notif_tone') ?? 'system';
+    } catch (_) {
+      return 'system';
+    }
+  }
+
+  static Future<void> setTone(String v) async {
+    (await SharedPreferences.getInstance()).setString('notif_tone', v);
+  }
+
+  /// Plays a tone on its own player (works in the push isolate too, no init needed).
+  static Future<void> playTone(String tone) async {
+    if (tone == 'off' || tone == 'system') return;
+    try {
+      final p = AudioPlayer();
+      await p.setAudioContext(AudioContextConfig(focus: AudioContextConfigFocus.mixWithOthers).build());
+      p.onPlayerComplete.listen((_) => p.dispose());
+      await p.play(AssetSource('sounds/$tone.wav'), volume: 0.9);
+    } catch (_) {}
+  }
+
   /// A message from a chat other than the one that is open.
   static void ping() {
     if (haptic) _vib(30, 160);

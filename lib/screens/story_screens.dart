@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:video_player/video_player.dart';
 
@@ -24,12 +25,22 @@ class StoryGroup {
   final List<Map<String, dynamic>> stories; // oldest first
   StoryGroup(this.user, this.stories);
   String get userId => user['id'] as String;
+  bool get seen => stories.every((r) => StoryRepo.seen.contains(r['id']));
+  String? get cover => stories.isEmpty ? null : stories.last['media_path'] as String?;
+  bool get coverIsVideo => stories.isNotEmpty && stories.last['media_type'] == 'video';
 }
 
 class StoryRepo {
   static const maxBytes = 50 * 1024 * 1024; // storage limit of the server
 
+  /// ids of stories this user already watched (drives the ring colour)
+  static final Set<String> seen = {};
+
   static Future<List<StoryGroup>> load() async {
+    try {
+      final v = await _db.from('story_views').select('story_id').eq('viewer_id', _db.auth.currentUser!.id);
+      seen.addAll([for (final r in v) r['story_id'] as String]);
+    } catch (_) {}
     final since = DateTime.now().toUtc().subtract(const Duration(hours: 24)).toIso8601String();
     final rows = await _db.from('stories').select('*, profiles(*)').gte('created_at', since).order('created_at');
     final by = <String, StoryGroup>{};
@@ -285,6 +296,8 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   final _reply = TextEditingController();
   final _focus = FocusNode();
   final Set<String> _liked = {};
+  final Set<String> _favs = {};
+  String _reactEmoji = '❤️';
   bool _heart = false;
   DateTime _shownAt = DateTime.now();
 
@@ -306,6 +319,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
       }
     });
     _loadLikes();
+    _loadFavs();
     _startCurrent();
   }
 
@@ -324,6 +338,168 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
       final rows = await _db.from('story_likes').select('story_id').eq('user_id', _me);
       if (mounted) setState(() => _liked.addAll([for (final r in rows) r['story_id'] as String]));
     } catch (_) {}
+  }
+
+  Future<void> _loadFavs() async {
+    try {
+      final rows = await _db.from('story_favorites').select('story_id').eq('user_id', _me);
+      if (mounted) setState(() => _favs.addAll([for (final r in rows) r['story_id'] as String]));
+    } catch (_) {}
+  }
+
+  Future<void> _toggleFav() async {
+    final id = _g.stories[_si]['id'] as String;
+    HapticFeedback.selectionClick();
+    try {
+      if (_favs.contains(id)) {
+        setState(() => _favs.remove(id));
+        await _db.from('story_favorites').delete().eq('story_id', id).eq('user_id', _me);
+      } else {
+        setState(() => _favs.add(id));
+        await _db.from('story_favorites').upsert({'story_id': id, 'user_id': _me}, onConflict: 'story_id,user_id');
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'sFavSaved'))));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _react(String emoji) async {
+    final id = _g.stories[_si]['id'] as String;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _liked.add(id);
+      _reactEmoji = emoji;
+      _heart = true;
+    });
+    Future.delayed(const Duration(milliseconds: 800), () {
+      if (mounted) setState(() => _heart = false);
+    });
+    try {
+      await _db.from('story_likes').upsert({'story_id': id, 'user_id': _me, 'emoji': emoji}, onConflict: 'story_id,user_id');
+    } catch (_) {}
+  }
+
+  Future<void> _pickReaction() async {
+    _pause();
+    final e = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            for (final x in const ['❤️', '😂', '😮', '😢', '😡', '👍'])
+              GestureDetector(
+                onTap: () => Navigator.pop(ctx, x),
+                child: Text(x, style: const TextStyle(fontSize: 34)),
+              ),
+          ]),
+        ),
+      ),
+    );
+    if (e != null) await _react(e);
+    _resume();
+  }
+
+  Future<void> _comments() async {
+    _pause();
+    final id = _g.stories[_si]['id'] as String;
+    final ctl = TextEditingController();
+    List<Map<String, dynamic>> rows = [];
+    Future<void> load(StateSetter set) async {
+      try {
+        final r = await _db
+            .from('story_comments')
+            .select('body, created_at, user_id, profiles(display_name, avatar_url)')
+            .eq('story_id', id)
+            .order('created_at');
+        rows = [for (final x in r) Map<String, dynamic>.from(x)];
+      } catch (_) {}
+      set(() {});
+    }
+
+    var first = true;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: HC.panel,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+        if (first) {
+          first = false;
+          load(set);
+        }
+        return Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.6,
+            child: Column(children: [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text('${t(ctx, 'sComments')} (${rows.length})',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              ),
+              Expanded(
+                child: rows.isEmpty
+                    ? Center(child: Text(t(ctx, 'sNoComments'), style: TextStyle(color: HC.dim)))
+                    : ListView(children: [
+                        for (final r in rows)
+                          ListTile(
+                            leading: Avatar(
+                                url: (r['profiles'] as Map?)?['avatar_url'] as String?,
+                                name: ((r['profiles'] as Map?)?['display_name'] as String?) ?? '?',
+                                radius: 18),
+                            title: Text(((r['profiles'] as Map?)?['display_name'] as String?) ?? '',
+                                style: TextStyle(color: HC.dim, fontSize: 12)),
+                            subtitle: Text(r['body'] as String, style: TextStyle(color: HC.text, fontSize: 15)),
+                          ),
+                      ]),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                child: Row(children: [
+                  Expanded(
+                    child: TextField(
+                      controller: ctl,
+                      decoration: InputDecoration(hintText: t(ctx, 'sCommentHint')),
+                      onSubmitted: (_) {},
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.send, color: HC.cyan),
+                    onPressed: () async {
+                      final text = ctl.text.trim();
+                      if (text.isEmpty) return;
+                      ctl.clear();
+                      try {
+                        await _db.from('story_comments').insert({'story_id': id, 'user_id': _me, 'body': text});
+                      } catch (_) {}
+                      await load(set);
+                    },
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+        );
+      }),
+    );
+    _resume();
+  }
+
+  /// Share the story to other apps (WhatsApp, Facebook, …).
+  Future<void> _shareOut() async {
+    _pause();
+    final story = _g.stories[_si];
+    try {
+      if (story['media_type'] == 'image') {
+        final bytes = await _db.storage.from('stories').download(story['media_path'] as String);
+        await Share.shareXFiles([XFile.fromData(bytes, mimeType: 'image/jpeg', name: 'story.jpg')], text: 'TextGen');
+      } else {
+        await Share.share(StoryRepo.url(story['media_path'] as String));
+      }
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'failed'))));
+    }
+    _resume();
   }
 
   Future<void> _waitImage(String url) async {
@@ -352,6 +528,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     _shownAt = DateTime.now();
     final story = _g.stories[_si];
     if (!_mine) {
+      StoryRepo.seen.add(story['id'] as String);
       _db.from('story_views').upsert({'story_id': story['id'], 'viewer_id': _me},
           onConflict: 'story_id,viewer_id').then((_) {}, onError: (_) {});
     }
@@ -441,6 +618,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
       } else {
         setState(() {
           _liked.add(id);
+          _reactEmoji = '❤️';
           _heart = true;
         });
         Future.delayed(const Duration(milliseconds: 700), () {
@@ -591,8 +769,8 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
           ),
         ),
         if (_heart)
-          const IgnorePointer(
-            child: Center(child: Text('❤️', style: TextStyle(fontSize: 110))),
+          IgnorePointer(
+            child: Center(child: Text(_reactEmoji, style: const TextStyle(fontSize: 110))),
           ),
         SafeArea(
           child: Column(children: [
@@ -636,6 +814,13 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
                         icon: const Icon(Icons.visibility_outlined, color: Colors.white),
                         label: Text(t(context, 'sViews'), style: const TextStyle(color: Colors.white)),
                       ),
+                      TextButton.icon(
+                        onPressed: _comments,
+                        icon: const Icon(Icons.mode_comment_outlined, color: Colors.white),
+                        label: Text(t(context, 'sComments'), style: const TextStyle(color: Colors.white)),
+                      ),
+                      const Spacer(),
+                      IconButton(icon: const Icon(Icons.ios_share, color: Colors.white), onPressed: _shareOut),
                     ])
                   : Row(children: [
                       Expanded(
@@ -655,11 +840,38 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
                           ),
                         ),
                       ),
-                      IconButton(
-                        icon: Icon(liked ? Icons.favorite : Icons.favorite_border, color: liked ? Colors.redAccent : Colors.white),
-                        onPressed: _toggleLike,
+                      GestureDetector(
+                        onLongPress: _pickReaction,
+                        child: IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: liked && _reactEmoji != '❤️'
+                              ? Text(_reactEmoji, style: const TextStyle(fontSize: 22))
+                              : Icon(liked ? Icons.favorite : Icons.favorite_border,
+                                  color: liked ? Colors.redAccent : Colors.white),
+                          onPressed: _toggleLike,
+                        ),
                       ),
-                      IconButton(icon: const Icon(Icons.send_outlined, color: Colors.white), onPressed: _share),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.mode_comment_outlined, color: Colors.white),
+                        onPressed: _comments,
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(_favs.contains(story['id']) ? Icons.star : Icons.star_border,
+                            color: _favs.contains(story['id']) ? Colors.amberAccent : Colors.white),
+                        onPressed: _toggleFav,
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.ios_share, color: Colors.white),
+                        onPressed: _shareOut,
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.send_outlined, color: Colors.white),
+                        onPressed: _share,
+                      ),
                     ]),
             ),
           ]),

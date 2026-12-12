@@ -49,6 +49,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _showCached();
     _load();
     _loadExtras();
+    _friendsAsked = true;
+    _loadFriends();
     PresenceService.instance.addListener(_onPresence);
     LockService.instance.addListener(_onPresence);
     StoryUploader.instance.addListener(_uploaderChanged);
@@ -193,6 +195,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openUser(Map<String, dynamic> u) async {
+    // already chatting: open at once from the list we have (no server round-trip)
+    for (final c in _chats) {
+      if (c.info.isGroup) continue;
+      if (c.info.other(_me)?['id'] == u['id']) {
+        _open(c.info);
+        return;
+      }
+    }
     try {
       final conv = await _db.rpc('get_or_create_dm', params: {'other': u['id']});
       final info = await ChatRepo.load(conv as String);
@@ -310,6 +320,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _viewStory(int index) async {
     await Navigator.push(
         context, MaterialPageRoute(builder: (_) => StoryViewer(groups: _stories, start: index)));
+    if (mounted) setState(() {});
     _loadExtras();
   }
 
@@ -605,6 +616,129 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ]);
   }
 
+  Widget _storyCards() {
+    final myIndex = _stories.indexWhere((g) => g.userId == _me);
+    final close = <String, int>{};
+    for (final c in _chats) {
+      if (c.info.isGroup) continue;
+      final o = c.info.other(_me);
+      if (o != null) close[o['id'] as String] = c.score;
+    }
+    final idx = [
+      for (var i = 0; i < _stories.length; i++)
+        if (_stories[i].userId != _me) i
+    ]..sort((a, b) {
+        final ua = _stories[a].seen ? 1 : 0, ub = _stories[b].seen ? 1 : 0;
+        if (ua != ub) return ua - ub;
+        return (close[_stories[b].userId] ?? 0).compareTo(close[_stories[a].userId] ?? 0);
+      });
+    Widget card({
+      required VoidCallback onTap,
+      required Widget bg,
+      required String label,
+      Widget? top,
+      Widget? center,
+    }) =>
+        GestureDetector(
+          onTap: onTap,
+          child: Container(
+            width: 112,
+            margin: const EdgeInsets.only(right: 8),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: HC.border)),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(13),
+              child: Stack(fit: StackFit.expand, children: [
+                bg,
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                        begin: Alignment.center, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0xCC000000)]),
+                  ),
+                ),
+                if (top != null) Positioned(left: 8, top: 8, child: top),
+                if (center != null) Positioned(left: 0, right: 0, bottom: 34, child: Center(child: center)),
+                Positioned(
+                  left: 8,
+                  right: 8,
+                  bottom: 8,
+                  child: Text(label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                ),
+              ]),
+            ),
+          ),
+        );
+
+    Widget thumb(StoryGroup g) {
+      final cover = g.cover;
+      if (cover == null || g.coverIsVideo) {
+        return Container(
+          decoration: BoxDecoration(gradient: LinearGradient(colors: [HC.panel2, HC.panel])),
+          child: g.coverIsVideo ? const Center(child: Icon(Icons.play_circle_outline, color: Colors.white70, size: 40)) : null,
+        );
+      }
+      return Image.network(StoryRepo.url(cover),
+          fit: BoxFit.cover, cacheWidth: 360, errorBuilder: (_, __, ___) => Container(color: HC.panel2));
+    }
+
+    final busy = StoryUploader.instance.busy;
+    final myLabel = busy
+        ? '${((StoryUploader.instance.progress ?? 0) * 100).round()}%'
+        : (myIndex >= 0 ? t(context, 'yourStory') : t(context, 'createStory'));
+    final plus = GestureDetector(
+      onTap: _addStory,
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(shape: BoxShape.circle, color: HC.cyan, border: Border.all(color: HC.bg, width: 3)),
+        child: Icon(Icons.add, color: HC.onCyan, size: 22),
+      ),
+    );
+    return SizedBox(
+      height: 196,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+        children: [
+          card(
+            onTap: myIndex >= 0 ? () => _viewStory(myIndex) : _addStory,
+            bg: myIndex >= 0
+                ? thumb(_stories[myIndex])
+                : Container(
+                    color: HC.panel2,
+                    alignment: Alignment.topCenter,
+                    padding: const EdgeInsets.only(top: 22),
+                    child: Avatar(url: _meProfile?['avatar_url'] as String?, name: (_meProfile?['display_name'] as String?) ?? '?', radius: 34),
+                  ),
+            label: myLabel,
+            center: plus,
+            top: busy
+                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white))
+                : null,
+          ),
+          for (final i in idx)
+            card(
+              onTap: () => _viewStory(i),
+              bg: thumb(_stories[i]),
+              label: Nick.of(_stories[i].user),
+              top: Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: _stories[i].seen ? Colors.white54 : HC.cyan, width: 2.5),
+                ),
+                child: Avatar(
+                    url: _stories[i].user['avatar_url'] as String?,
+                    name: (_stories[i].user['display_name'] as String?) ?? '?',
+                    radius: 14),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _storiesRow() {
     final myIndex = _stories.indexWhere((g) => g.userId == _me);
     final myNote = _meProfile != null && noteActive(_meProfile!) ? _meProfile!['note'] as String : null;
@@ -802,6 +936,55 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _chatLeading(ChatPreview c, String title, String otherId) {
+    final avatar = Avatar(
+        url: c.info.avatar(_me),
+        name: title,
+        radius: 26,
+        group: c.info.isGroup,
+        online: !c.info.isGroup && PresenceService.instance.isOnline(otherId));
+    if (c.info.isGroup) return avatar;
+    final gi = otherId.isEmpty ? -1 : _stories.indexWhere((g) => g.userId == otherId);
+    final unseen = gi >= 0 && !_stories[gi].seen;
+    Widget core = avatar;
+    if (gi >= 0) {
+      core = Container(
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: unseen ? HC.cyan : HC.dim.withOpacity(0.55), width: 2.5),
+        ),
+        child: avatar,
+      );
+    }
+    final showPlus = _friendsReady && otherId.isNotEmpty && _relation(otherId) == null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      // first tap on a ring with an unseen story shows the story; after that it opens the chat
+      onTap: unseen ? () => _viewStory(gi) : () => _open(c.info),
+      child: SizedBox(
+        width: 62,
+        height: 62,
+        child: Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+          core,
+          if (showPlus)
+            Positioned(
+              right: -4,
+              top: -4,
+              child: GestureDetector(
+                onTap: () => _sendRequest(otherId),
+                child: Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: HC.cyan, border: Border.all(color: HC.bg, width: 2)),
+                  child: Icon(Icons.add, size: 14, color: HC.onCyan),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+
   Widget _tile(ChatPreview c) {
     final typing = _typingLabel(c);
     final title = c.info.title(_me);
@@ -812,12 +995,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         !c.otherReadAt!.isBefore(DateTime.parse(c.last!['created_at'] as String));
     final locked = LockService.instance.hasPin && LockService.instance.isLocked(c.info.id);
     return ListTile(
-      leading: Avatar(
-          url: c.info.avatar(_me),
-          name: title,
-          radius: 26,
-          group: c.info.isGroup,
-          online: !c.info.isGroup && PresenceService.instance.isOnline(otherId)),
+      leading: _chatLeading(c, title, otherId),
       title: Row(children: [
         Flexible(
           child: Text(title,
@@ -860,6 +1038,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _everyone = [];
   List<Map<String, dynamic>> _friendRows = [];
   bool _friendsAsked = false;
+  bool _friendsReady = false;
 
   Future<void> _loadFriends() async {
     try {
@@ -873,6 +1052,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final people = await db.from('profiles').select('id, display_name, avatar_url, bio').neq('id', _me).limit(300);
       if (!mounted) return;
       setState(() {
+        _friendsReady = true;
         _friendRows = [for (final r in fr) Map<String, dynamic>.from(r)];
         _everyone = [for (final r in people) Map<String, dynamic>.from(r)];
       });
@@ -987,7 +1167,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           color: HC.cyan,
           onRefresh: _loadFriends,
           child: ListView(children: [
-            _storiesRow(),
+            _storyCards(),
             ListTile(
               leading: CircleAvatar(radius: 26, backgroundColor: HC.panel2, child: Icon(Icons.search, color: HC.cyan)),
               title: Text(t(context, 'addFriend')),

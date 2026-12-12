@@ -179,18 +179,34 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
     messages: [Message(text, DateTime.now(), person)],
   );
   final quiet = await BubbleService.isOn();
+  final tone = await Fx.getTone();
+  // our own tone: use a channel without system sound and play it ourselves (bubble mode is always silent here)
+  final own = !quiet && tone != 'system';
+  if (own) {
+    await _local
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(const AndroidNotificationChannel(
+          'textgen_own',
+          'Messages (custom sound)',
+          description: 'Message notifications that play the tone chosen in Settings',
+          importance: Importance.max,
+          playSound: false,
+          enableVibration: true,
+        ));
+    Fx.playTone(tone);
+  }
   await _local.show(
     conv.hashCode & 0x7fffffff,
     title,
     shownBody,
     NotificationDetails(
       android: AndroidNotificationDetails(
-        quiet ? 'textgen_quiet' : _channelId,
+        quiet ? 'textgen_quiet' : (own ? 'textgen_own' : _channelId),
         quiet ? 'Messages (with bubble)' : 'Messages',
         channelDescription: 'New message notifications',
         importance: quiet ? Importance.low : Importance.max,
         priority: quiet ? Priority.low : Priority.max,
-        playSound: !quiet,
+        playSound: !quiet && !own,
         ticker: title,
         icon: _icon,
         visibility: NotificationVisibility.public,
@@ -216,6 +232,10 @@ Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
   await _initLocal();
   final shown = await _showFromData(message.data);
   if (shown != null) {
+    if (await BubbleService.isOn()) {
+      final tone = await Fx.getTone();
+      Fx.playTone(tone == 'system' ? 'ping' : tone); // bubble mode: the notification itself is silent
+    }
     await BubbleService.show(shown['name'] ?? '', text: shown['text'] ?? '', avatar: shown['avatar'] ?? '', conv: shown['conv'] ?? '');
   }
   // tell the sender this phone received the message ("delivered"), even with the app closed
