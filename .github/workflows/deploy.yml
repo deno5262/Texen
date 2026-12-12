@@ -138,6 +138,7 @@ jobs:
       - name: Build APK
         run: |
           flutter pub get
+          python3 tools/patch_overlay.py || true
           dart run flutter_launcher_icons
           # Maven/Gradle servers sometimes answer 429 (too many requests): retry a few times
           for i in 1 2 3 4; do
@@ -146,6 +147,16 @@ jobs:
             sleep $((i * 30))
           done
           exit 1
+
+      - name: Check APK is valid
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          ls -l "$APK"
+          unzip -tq "$APK"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | head -5
+          "$BT/aapt2" dump badging "$APK" | grep -E "^package|sdkVersion|targetSdk" | head -5
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E "OverlayService|FlutterFragmentActivity|MainActivity" | head -5
 
       - name: Read version
         id: ver
