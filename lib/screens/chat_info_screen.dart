@@ -5,7 +5,9 @@ import '../models.dart';
 import '../services/chat_list_repo.dart';
 import '../services/presence_service.dart';
 import '../services/translate_service.dart';
+import '../l10n.dart';
 import '../widgets/hud.dart';
+import '../widgets/translator_sheet.dart';
 import 'profile_screens.dart';
 
 /// Messenger-style chat details page. Pops with 'search' when the user taps Search.
@@ -20,7 +22,7 @@ class ChatInfoScreen extends StatefulWidget {
 class _ChatInfoScreenState extends State<ChatInfoScreen> {
   final _db = Supabase.instance.client;
   String get _me => _db.auth.currentUser!.id;
-  String _trIn = '', _trOut = '';
+  TrSettings _tr = TrSettings();
   bool _blocked = false, _restricted = false, _muted = false;
 
   ConvInfo get _info => widget.info;
@@ -33,8 +35,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
   }
 
   Future<void> _load() async {
-    final a = await Translate.getIn(_info.id);
-    final b = await Translate.getOut(_info.id);
+    final st = await Translate.load(_info.id);
     var blocked = false, restricted = false, muted = false;
     try {
       final o = _otherId;
@@ -54,8 +55,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
     } catch (_) {}
     if (!mounted) return;
     setState(() {
-      _trIn = a;
-      _trOut = b;
+      _tr = st;
       _blocked = blocked;
       _restricted = restricted;
       _muted = muted;
@@ -63,82 +63,31 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
   }
 
   void _snack(String s) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
-  void _soon() => _snack('শিগগিরই আসছে');
+  void _soon() => _snack(t(context, 'iSoon'));
 
-  Future<String?> _pickLang(String title, String current) {
-    return showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: HC.panel,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.of(ctx).size.height * 0.7,
-          child: Column(children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-            ),
-            Expanded(
-              child: ListView(children: [
-                ListTile(
-                  title: const Text('বন্ধ (Off)'),
-                  trailing: current.isEmpty ? Icon(Icons.check, color: HC.cyan) : null,
-                  onTap: () => Navigator.pop(ctx, ''),
-                ),
-                for (final e in Translate.langs.entries)
-                  ListTile(
-                    title: Text(e.value),
-                    trailing: current == e.key ? Icon(Icons.check, color: HC.cyan) : null,
-                    onTap: () => Navigator.pop(ctx, e.key),
-                  ),
-              ]),
-            ),
-          ]),
-        ),
-      ),
-    );
+  Future<void> _setTr(void Function(TrSettings) f) async {
+    final st = _tr.copy();
+    f(st);
+    setState(() => _tr = st);
+    await Translate.save(_info.id, st);
   }
 
-  Future<void> _translateSheet() async {
-    await showModalBottomSheet(
-      context: context,
-      backgroundColor: HC.panel,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, set) => SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('ট্রান্সলেট', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              leading: Icon(Icons.translate, color: HC.cyan),
-              title: const Text('আসা মেসেজ আমার ভাষায় দেখাও'),
-              subtitle: Text(_trIn.isEmpty ? 'বন্ধ' : (Translate.langs[_trIn] ?? _trIn)),
-              onTap: () async {
-                final v = await _pickLang('আসা মেসেজ যে ভাষায় দেখবেন', _trIn);
-                if (v == null) return;
-                await Translate.setIn(_info.id, v);
-                set(() => _trIn = v);
-                if (mounted) setState(() {});
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.send_outlined, color: HC.cyan),
-              title: const Text('আমার মেসেজ এই ভাষায় পাঠাও'),
-              subtitle: Text(_trOut.isEmpty ? 'বন্ধ' : (Translate.langs[_trOut] ?? _trOut)),
-              onTap: () async {
-                final v = await _pickLang('আপনার মেসেজ যে ভাষায় যাবে', _trOut);
-                if (v == null) return;
-                await Translate.setOut(_info.id, v);
-                set(() => _trOut = v);
-                if (mounted) setState(() {});
-              },
-            ),
-            const SizedBox(height: 8),
-          ]),
-        ),
-      ),
-    );
+  Future<void> _openTranslator() async {
+    // first time: the language I read in has to be chosen
+    if (_tr.showLang.isEmpty) {
+      final v = await pickLanguage(context, t(context, 'trShowFirst'), '', allowOff: false);
+      if (v == null || v.isEmpty) return;
+      await _setTr((x) {
+        x.showLang = v;
+        x.enabled = true;
+      });
+    }
+    if (!mounted) return;
+    await showTranslatorSheet(context, _tr.copy(), (st) async {
+      st.enabled = true;
+      if (mounted) setState(() => _tr = st.copy());
+      await Translate.save(_info.id, st);
+    });
   }
 
   Future<void> _mute() async {
@@ -151,10 +100,10 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
           backgroundColor: HC.panel,
           builder: (ctx) => SafeArea(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              ListTile(title: const Text('১ ঘণ্টা'), onTap: () => Navigator.pop(ctx, const Duration(hours: 1))),
-              ListTile(title: const Text('৮ ঘণ্টা'), onTap: () => Navigator.pop(ctx, const Duration(hours: 8))),
-              ListTile(title: const Text('২৪ ঘণ্টা'), onTap: () => Navigator.pop(ctx, const Duration(hours: 24))),
-              ListTile(title: const Text('সবসময়'), onTap: () => Navigator.pop(ctx, const Duration(days: 36500))),
+              ListTile(title: Text(t(ctx, 'iHour1')), onTap: () => Navigator.pop(ctx, const Duration(hours: 1))),
+              ListTile(title: Text(t(ctx, 'iHour8')), onTap: () => Navigator.pop(ctx, const Duration(hours: 8))),
+              ListTile(title: Text(t(ctx, 'iHour24')), onTap: () => Navigator.pop(ctx, const Duration(hours: 24))),
+              ListTile(title: Text(t(ctx, 'iAlways')), onTap: () => Navigator.pop(ctx, const Duration(days: 36500))),
             ]),
           ),
         );
@@ -164,7 +113,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       }
       await _load();
     } catch (_) {
-      _snack('হয়নি');
+      _snack(t(context, 'iFailed'));
     }
   }
 
@@ -176,11 +125,11 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: HC.panel,
-        title: const Text('ডাকনাম'),
+        title: Text(t(ctx, 'iNickname')),
         content: TextField(controller: c, maxLength: 30, autofocus: true),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('বাতিল')),
-          TextButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('সেভ')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t(ctx, 'cancel'))),
+          TextButton(onPressed: () => Navigator.pop(ctx, c.text), child: Text(t(ctx, 'save'))),
         ],
       ),
     );
@@ -189,7 +138,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       await Nick.set(o, v);
       if (mounted) setState(() {});
     } catch (_) {
-      _snack('হয়নি');
+      _snack(t(context, 'iFailed'));
     }
   }
 
@@ -198,11 +147,11 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: HC.panel,
-        title: const Text('চ্যাট মুছবেন?'),
-        content: const Text('এই চ্যাট শুধু আপনার কাছ থেকে মুছে যাবে।'),
+        title: Text(t(ctx, 'deleteChat')),
+        content: Text(t(ctx, 'deleteChatDesc')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('বাতিল')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('মুছুন', style: TextStyle(color: HC.red))),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t(ctx, 'cancel'))),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t(ctx, 'delete'), style: TextStyle(color: HC.red))),
         ],
       ),
     );
@@ -211,7 +160,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       await ChatListRepo.deleteForMe(_info.id);
       if (mounted) Navigator.pop(context, 'deleted');
     } catch (_) {
-      _snack('হয়নি');
+      _snack(t(context, 'iFailed'));
     }
   }
 
@@ -241,7 +190,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       leading: Icon(icon, color: color ?? HC.text),
       title: Text(title, style: TextStyle(color: color ?? HC.text)),
       subtitle: sub == null ? null : Text(sub, style: TextStyle(color: HC.dim, fontSize: 12)),
-      trailing: soon ? Text('শিগগিরই', style: TextStyle(color: HC.dim, fontSize: 11)) : null,
+      trailing: soon ? Text(t(context, 'iSoon'), style: TextStyle(color: HC.dim, fontSize: 11)) : null,
       onTap: soon ? _soon : onTap,
     );
   }
@@ -268,45 +217,54 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
         const SizedBox(height: 18),
         Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
           if (!_info.isGroup && o != null)
-            _round(Icons.person_outline, 'প্রোফাইল', () {
+            _round(Icons.person_outline, t(context, 'profile'), () {
               Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(userId: o['id'] as String)));
             }),
-          if (!_info.isGroup && o != null) _round(Icons.edit_outlined, 'ডাকনাম', _nickname),
-          _round(Icons.search, 'সার্চ', () => Navigator.pop(context, 'search')),
-          _round(Icons.translate, 'ট্রান্সলেট', _translateSheet),
+          if (!_info.isGroup && o != null) _round(Icons.edit_outlined, t(context, 'iNickname'), _nickname),
+          _round(Icons.search, t(context, 'search'), () => Navigator.pop(context, 'search')),
+          _round(Icons.translate, t(context, 'trTitle'), _openTranslator),
         ]),
-        _sec('চ্যাট ইনফো'),
-        _tile(Icons.perm_media_outlined, 'মিডিয়া, ফাইল ও লিংক', soon: true),
-        _tile(Icons.push_pin_outlined, 'পিন করা মেসেজ', soon: true),
-        _sec('অ্যাকশন'),
+        _sec(t(context, 'iChatInfo')),
+        _tile(Icons.perm_media_outlined, t(context, 'iMedia'), soon: true),
+        _tile(Icons.push_pin_outlined, t(context, 'iPinned'), soon: true),
+        _sec(t(context, 'iActions')),
         _tile(_muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
-            _muted ? 'আনমিউট' : 'মিউট', onTap: _mute),
-        _tile(Icons.translate, 'ট্রান্সলেট চ্যাট',
-            sub: (_trIn.isEmpty && _trOut.isEmpty)
-                ? 'বন্ধ'
-                : 'দেখা: ${_trIn.isEmpty ? '—' : Translate.langs[_trIn]}  •  পাঠানো: ${_trOut.isEmpty ? '—' : Translate.langs[_trOut]}',
-            onTap: _translateSheet),
-        _tile(Icons.volume_up_outlined, 'নোটিফিকেশন ও সাউন্ড', soon: true),
-        _tile(Icons.bubble_chart_outlined, 'চ্যাট হেড', soon: true),
-        if (_info.isGroup) _tile(Icons.groups_outlined, 'গ্রুপ ও সদস্য', onTap: widget.onGroupTools),
-        if (!_info.isGroup) _tile(Icons.group_add_outlined, 'এর সাথে গ্রুপ বানান', soon: true),
-        _sec('প্রাইভেসি ও সাপোর্ট'),
-        _tile(Icons.timer_outlined, 'অদৃশ্য হওয়া মেসেজ', soon: true),
-        _tile(Icons.visibility_outlined, 'রিড রিসিপ্ট', soon: true),
-        _tile(Icons.more_horiz, 'টাইপিং ইন্ডিকেটর', soon: true),
-        _tile(Icons.shield_outlined, 'মেসেজ পারমিশন', soon: true),
+            t(context, _muted ? 'unmute' : 'mute'), onTap: _mute),
+        SwitchListTile(
+          activeColor: HC.cyan,
+          secondary: Icon(Icons.translate, color: HC.text),
+          title: Text(t(context, 'trTitle')),
+          subtitle: Text(t(context, 'trToggleSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+          value: _tr.enabled,
+          onChanged: (v) async {
+            if (v && _tr.showLang.isEmpty) {
+              await _openTranslator();
+            } else {
+              await _setTr((x) => x.enabled = v);
+            }
+          },
+        ),
+        _tile(Icons.volume_up_outlined, t(context, 'iNotif'), soon: true),
+        _tile(Icons.bubble_chart_outlined, t(context, 'iHead'), soon: true),
+        if (_info.isGroup) _tile(Icons.groups_outlined, t(context, 'iGroupTools'), onTap: widget.onGroupTools),
+        if (!_info.isGroup) _tile(Icons.group_add_outlined, t(context, 'iMakeGroup'), soon: true),
+        _sec(t(context, 'iPrivacy')),
+        _tile(Icons.timer_outlined, t(context, 'iDisappear'), soon: true),
+        _tile(Icons.visibility_outlined, t(context, 'iRead'), soon: true),
+        _tile(Icons.more_horiz, t(context, 'iTyping'), soon: true),
+        _tile(Icons.shield_outlined, t(context, 'iPerm'), soon: true),
         if (!_info.isGroup && o != null) ...[
-          _tile(Icons.block, _blocked ? 'আনব্লক' : 'ব্লক', onTap: () async {
+          _tile(Icons.block, t(context, _blocked ? 'unblock' : 'block'), onTap: () async {
             await ChatListRepo.setBlock(o['id'] as String, blocked: !_blocked);
             _load();
           }),
-          _tile(Icons.visibility_off_outlined, _restricted ? 'রেস্ট্রিক্ট তুলুন' : 'রেস্ট্রিক্ট', onTap: () async {
+          _tile(Icons.visibility_off_outlined, t(context, _restricted ? 'unrestrict' : 'restrict'), onTap: () async {
             await ChatListRepo.setBlock(o['id'] as String, restricted: !_restricted);
             _load();
           }),
         ],
-        _tile(Icons.report_gmailerrorred_outlined, 'রিপোর্ট', sub: 'ফিডব্যাক দিন ও কনভার্সেশন রিপোর্ট করুন', soon: true),
-        _tile(Icons.delete_outline, 'চ্যাট মুছুন', color: HC.red, onTap: _delete),
+        _tile(Icons.report_gmailerrorred_outlined, t(context, 'iReport'), sub: t(context, 'iReportSub'), soon: true),
+        _tile(Icons.delete_outline, t(context, 'iDeleteChat'), color: HC.red, onTap: _delete),
         const SizedBox(height: 30),
       ]),
     );

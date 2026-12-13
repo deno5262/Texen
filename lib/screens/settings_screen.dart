@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'templates_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
@@ -238,6 +239,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ListTile(
                 title: Text(t(context, 'language')),
                 trailing: const LangToggle(),
+              ),
+              ListTile(
+                leading: Icon(Icons.auto_awesome, color: HC.cyan),
+                title: Text(t(context, 'tplTitle')),
+                subtitle: Text(t(context, 'tplSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+                trailing: Icon(Icons.chevron_right, color: HC.dim),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const TemplatesScreen())),
               ),
               ListTile(
                 leading: Icon(Icons.lock_outline, color: HC.cyan),

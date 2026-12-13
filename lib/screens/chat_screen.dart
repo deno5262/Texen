@@ -24,7 +24,11 @@ import '../services/outbox.dart';
 import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
 import '../services/lock_service.dart';
+import '../services/streak_service.dart';
+import '../services/template_service.dart';
 import '../services/translate_service.dart';
+import '../widgets/translator_sheet.dart';
+import 'templates_screen.dart';
 import 'chat_info_screen.dart';
 import 'chat_search_screen.dart';
 import 'lock_screens.dart';
@@ -132,7 +136,11 @@ class _ChatScreenState extends State<ChatBody> {
 
   Set<String> _hidden = {};
   String? _pinnedId;
-  String _trIn = '', _trOut = '';
+  TrSettings _tr = TrSettings();
+  final Map<String, String> _trCache = {};
+  final Set<String> _trAsked = {};
+  int _streak = 0;
+  MsgTemplate? _tplPick;
   Map<String, dynamic>? _pinnedMsg;
   Map<String, DateTime> _reads = {};
   String? _selectedId;
@@ -509,18 +517,116 @@ class _ChatScreenState extends State<ChatBody> {
   }
 
   Future<void> _loadTr() async {
-    final a = await Translate.getIn(_info.id);
-    final b = await Translate.getOut(_info.id);
-    if (mounted) setState(() {
-      _trIn = a;
-      _trOut = b;
+    final st = await Translate.load(_info.id);
+    if (mounted) setState(() => _tr = st);
+    if (!Templates.loaded) Templates.load();
+    Streak.load(_info.id).then((n) {
+      if (mounted) setState(() => _streak = n);
     });
+    final remote = await Translate.loadRemote(_info.id);
+    if (remote != null && mounted) setState(() => _tr = remote);
+  }
+
+  /// Translate one incoming message into the language I read (cached).
+  Future<void> _translateMsg(Map<String, dynamic> m) async {
+    final id = '${m['id']}';
+    if (_tr.showLang.isEmpty || _trCache.containsKey('$id|${_tr.showLang}')) return;
+    final out = await Translate.text(m['body'] as String, _tr.showLang);
+    if (out != null && mounted) setState(() => _trCache['$id|${_tr.showLang}'] = out);
+  }
+
+  Future<void> _translatorFor(Map<String, dynamic> m) async {
+    if (_tr.showLang.isEmpty) {
+      final v = await pickLanguage(context, t(context, 'trShowFirst'), '', allowOff: false);
+      if (v == null || v.isEmpty) return;
+      _tr.showLang = v;
+      _tr.enabled = true;
+      await Translate.save(_info.id, _tr);
+      if (mounted) setState(() {});
+    }
+    if (!mounted) return;
+    await showTranslatorSheet(context, _tr.copy(), (st) async {
+      st.enabled = true;
+      if (mounted) setState(() => _tr = st.copy());
+      await Translate.save(_info.id, st);
+    }, onTranslateThis: () => _translateMsg(m));
+  }
+
+  Future<void> _editSent(Map<String, dynamic> m) async {
+    final c = TextEditingController(text: m['body'] as String);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: HC.panel,
+        title: Text(t(ctx, 'trSentAs')),
+        content: TextField(controller: c, autofocus: true, maxLines: null),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t(ctx, 'cancel'))),
+          TextButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: Text(t(ctx, 'trEditSent'))),
+        ],
+      ),
+    );
+    if (v == null || v.isEmpty || v == m['body']) return;
+    try {
+      await _db.from('messages').update({'body': v, 'edited_at': DateTime.now().toUtc().toIso8601String()}).eq('id', m['id']);
+      if (mounted) setState(() => m['body'] = v);
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  Future<void> _pickTemplate() async {
+    if (!Templates.loaded) await Templates.load();
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(t(ctx, 'tplPick'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          if (Templates.list.isEmpty)
+            Padding(padding: const EdgeInsets.all(12), child: Text(t(ctx, 'tplEmpty'), style: TextStyle(color: HC.dim))),
+          if (_tplPick != null)
+            ListTile(
+              leading: Icon(Icons.block, color: HC.dim),
+              title: Text(t(ctx, 'tplNone')),
+              onTap: () {
+                setState(() => _tplPick = null);
+                Navigator.pop(ctx);
+              },
+            ),
+          for (final tp in Templates.list)
+            ListTile(
+              leading: Icon(Icons.auto_awesome, color: _tplPick == tp ? HC.cyan : HC.dim),
+              title: Text(tp.name),
+              subtitle: Text(tp.apply('…')),
+              onTap: () {
+                setState(() => _tplPick = tp);
+                Navigator.pop(ctx);
+                _snack(t(context, 'tplPicked'));
+              },
+            ),
+          ListTile(
+            leading: Icon(Icons.settings_outlined, color: HC.cyan),
+            title: Text(t(ctx, 'tplManage')),
+            onTap: () async {
+              Navigator.pop(ctx);
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const TemplatesScreen()));
+            },
+          ),
+        ]),
+      ),
+    );
   }
 
   Future<void> _openInfo() async {
     final r = await Navigator.push<String>(
         context, MaterialPageRoute(builder: (_) => ChatInfoScreen(info: _info, onGroupTools: _showInfo)));
-    await _loadTr();
+    final st = await Translate.load(_info.id);
+    if (mounted) setState(() => _tr = st);
     if (!mounted) return;
     if (r == 'deleted') {
       Navigator.pop(context);
@@ -553,12 +659,22 @@ class _ChatScreenState extends State<ChatBody> {
       }
       return;
     }
-    var out = text;
-    if (_trOut.isNotEmpty) {
-      final tr = await Translate.text(text, _trOut);
-      if (tr != null) out = tr;
+    // translation first (only the words), then the template symbols are wrapped around both versions
+    String? translated;
+    if (_tr.enabled && _tr.auto && _tr.sendLang.isNotEmpty) {
+      translated = await Translate.text(text, _tr.sendLang);
     }
-    await _insert({'kind': 'text', 'body': out, if (reply != null) 'reply_to': reply['id']});
+    if (!Templates.loaded) await Templates.load();
+    final tpl = _tplPick ?? (Templates.auto ? Templates.forText(text) : null);
+    if (_tplPick != null && mounted) setState(() => _tplPick = null);
+    final shownText = tpl == null ? text : tpl.apply(text);
+    final wireText = translated == null ? shownText : (tpl == null ? translated : tpl.apply(translated));
+    await _insert({
+      'kind': 'text',
+      'body': wireText,
+      if (translated != null) 'body_orig': shownText,
+      if (reply != null) 'reply_to': reply['id'],
+    });
   }
 
   void _call(bool video) {
@@ -1331,8 +1447,13 @@ class _ChatScreenState extends State<ChatBody> {
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                Row(children: [
+                  Flexible(
+                    child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                  ),
+                  if (_streak >= 2) Text('  🔥$_streak', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                ]),
                 Text(_status(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -1577,9 +1698,38 @@ class _ChatScreenState extends State<ChatBody> {
       content = _voiceTile(m, fg);
     } else {
       final st = TextStyle(color: fg, fontSize: 16, height: 1.25);
-      content = (!mine && _trIn.isNotEmpty && m['kind'] == 'text')
-          ? _TrText(key: ValueKey('${m['id']}|$_trIn'), text: m['body'] as String, lang: _trIn, style: st)
-          : Text(m['body'] as String, style: st);
+      final isText = m['kind'] == 'text' && !preview;
+      if (isText && mine && m['body_orig'] != null) {
+        // I see what I wrote; tap the note to see / edit what the other person got
+        content = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text(m['body_orig'] as String, style: st),
+          const SizedBox(height: 2),
+          GestureDetector(
+            onTap: () => _editSent(m),
+            child: Text('↔ ${t(context, 'trViewSent')}', style: st.copyWith(fontSize: 10, color: fg.withOpacity(0.65))),
+          ),
+        ]);
+      } else if (isText && !mine && _tr.enabled && !CallLog.isCall(m['body'])) {
+        final key = '${m['id']}|${_tr.showLang}';
+        if (_tr.auto && _tr.showLang.isNotEmpty && _trAsked.add(key)) _translateMsg(m);
+        final tr = _trCache[key];
+        content = Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Flexible(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text(tr ?? (m['body'] as String), style: st),
+              if (tr != null)
+                Text(t(context, 'trTranslated'), style: st.copyWith(fontSize: 10, color: fg.withOpacity(0.6))),
+            ]),
+          ),
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: () => _translatorFor(m),
+            child: Icon(Icons.translate, size: 16, color: fg.withOpacity(0.7)),
+          ),
+        ]);
+      } else {
+        content = Text(m['body'] as String, style: st);
+      }
     }
     final isImage = !deleted && m['kind'] == 'image' && !preview;
 
@@ -1883,6 +2033,10 @@ class _ChatScreenState extends State<ChatBody> {
             ),
           ),
           if (hasText)
+            IconButton(
+                icon: Icon(Icons.auto_awesome, color: _tplPick != null ? HC.cyan : HC.dim),
+                onPressed: _pickTemplate),
+          if (hasText)
             IconButton(icon: Icon(Icons.send_rounded, color: HC.cyan), onPressed: _sendText)
           else
             GrowEmojiButton(
@@ -2079,41 +2233,4 @@ class _WavePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_WavePainter o) => o.progress != progress || o.bars != bars || o.color != color;
-}
-
-
-/// Shows a message translated into [lang] (with a small "translated" note); falls back to the original.
-class _TrText extends StatefulWidget {
-  final String text, lang;
-  final TextStyle style;
-  const _TrText({super.key, required this.text, required this.lang, required this.style});
-  @override
-  State<_TrText> createState() => _TrTextState();
-}
-
-class _TrTextState extends State<_TrText> {
-  String? _tr;
-  bool _showOrig = false;
-
-  @override
-  void initState() {
-    super.initState();
-    Translate.text(widget.text, widget.lang).then((v) {
-      if (mounted) setState(() => _tr = v);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_tr == null) return Text(widget.text, style: widget.style);
-    return GestureDetector(
-      onTap: () => setState(() => _showOrig = !_showOrig),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        Text(_showOrig ? widget.text : _tr!, style: widget.style),
-        const SizedBox(height: 2),
-        Text(_showOrig ? 'মূল মেসেজ • ট্যাপ করুন' : 'অনুবাদ করা • ট্যাপ করলে মূল',
-            style: widget.style.copyWith(fontSize: 10, color: widget.style.color?.withOpacity(0.6))),
-      ]),
-    );
-  }
 }
