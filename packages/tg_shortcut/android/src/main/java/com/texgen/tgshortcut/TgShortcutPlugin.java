@@ -58,7 +58,8 @@ public class TgShortcutPlugin implements FlutterPlugin, MethodCallHandler {
                 String tx = call.argument("text");
                 String cv = call.argument("conv");
                 byte[] ic = call.argument("icon");
-                NativeBubble.show(context, n, tx, ic, cv);
+                NativeBubble.show(context, n, tx, ic, cv, call.<String>argument("url"), call.<String>argument("anon"),
+                        call.<String>argument("token"), call.<String>argument("uid"));
                 result.success(NativeBubble.canDraw(context));
             } catch (Throwable t) {
                 result.success(false);

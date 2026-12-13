@@ -9,6 +9,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../config.dart';
 import 'avatar_cache.dart';
 
 /// Floating chat bubble (draws over other apps) shown when a message arrives while TextGen is closed.
@@ -103,7 +106,32 @@ class BubbleService {
           icon = await AvatarCache.load(avatar);
         } catch (_) {}
       }
-      final ok = await _ch.invokeMethod('bubbleShow', {'name': name, 'text': text, 'icon': icon, 'conv': conv});
+      String url = '', anon = '', token = '', uid = '';
+      try {
+        final au = Supabase.instance.client.auth;
+        var ses = au.currentSession;
+        if (ses != null && ses.isExpired) {
+          try {
+            ses = (await au.refreshSession().timeout(const Duration(seconds: 6))).session;
+          } catch (_) {}
+        }
+        if (ses != null) {
+          url = AppConfig.supabaseUrl;
+          anon = AppConfig.supabaseAnonKey;
+          token = ses.accessToken;
+          uid = ses.user.id;
+        }
+      } catch (_) {}
+      final ok = await _ch.invokeMethod('bubbleShow', {
+        'name': name,
+        'text': text,
+        'icon': icon,
+        'conv': conv,
+        'url': url,
+        'anon': anon,
+        'token': token,
+        'uid': uid,
+      });
       await logDbg('native bubble: ${ok == true ? 'shown' : 'no overlay permission'}');
     } catch (e) {
       logErr('show: $e');
