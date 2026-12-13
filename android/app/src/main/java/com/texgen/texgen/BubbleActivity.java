@@ -3,6 +3,7 @@ package com.texgen.texgen;
 import com.texgen.tgshortcut.NativeBubble;
 
 import io.flutter.embedding.android.FlutterActivity;
+import io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode;
 
 /** Transparent window that shows the real chat (Dart entry point bubbleChatMain) over other apps. */
 public class BubbleActivity extends FlutterActivity {
