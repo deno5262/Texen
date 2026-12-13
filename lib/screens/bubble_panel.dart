@@ -9,6 +9,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../widgets/hud.dart';
+import '../services/chat_list_repo.dart';
 import 'chat_screen.dart';
 
 const _ch = MethodChannel('textgen/shortcut');
@@ -114,12 +115,25 @@ class _PanelState extends State<_Panel> {
       _t = sh * 0.08;
       _b = sh * 0.10;
     }
-    const minW = 240.0, minH = 340.0;
+    const minW = 200.0, minH = 280.0;
     double t = _t, b = _b, l = _l, r = _r;
-    if (kb > 0) b = kb + 4; // keep the panel above the keyboard
-    // never smaller than the minimum
     if (sw - l - r < minW) r = (sw - l - minW).clamp(0, sw);
     if (sh - t - b < minH) t = (sh - b - minH).clamp(0, sh);
+    if (kb > 0) {
+      // keyboard open: keep the panel's size, just lift it above the keyboard
+      final h = sh - t - b;
+      final bottomEdge = sh - kb - 4;
+      if (sh - b > bottomEdge) {
+        final nt = bottomEdge - h;
+        if (nt >= 0) {
+          t = nt;
+          b = kb + 4;
+        } else {
+          t = 0;
+          b = kb + 4;
+        }
+      }
+    }
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -242,15 +256,35 @@ class _PanelState extends State<_Panel> {
     if (info == null || _loadedFor != _sel) {
       return const Center(child: SizedBox(width: 26, height: 26, child: CircularProgressIndicator(strokeWidth: 2)));
     }
-    // its own Navigator, so profile / photo pages the chat opens stay inside the panel;
-    // going "back" from the chat itself folds the panel away
-    return Navigator(
-      key: ValueKey(info.id),
-      onGenerateInitialRoutes: (nav, _) => [
-        MaterialPageRoute(maintainState: false, builder: (_) => _CloseOnShow(onShow: _close)),
-        MaterialPageRoute(builder: (_) => ChatScreen(info: info)),
-      ],
-    );
+    // The chat is laid out at a normal phone width and scaled down when the panel is made smaller,
+    // so nothing breaks. Its own Navigator keeps profile / photo pages inside the panel; "back" goes
+    // chat -> chat list -> folds the panel away.
+    return LayoutBuilder(builder: (context, c) {
+      const baseW = 380.0;
+      final lw = c.maxWidth < baseW ? baseW : c.maxWidth;
+      final scale = c.maxWidth / lw;
+      final lh = c.maxHeight / scale;
+      final mq = MediaQuery.of(context);
+      return FittedBox(
+        fit: BoxFit.contain,
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: lw,
+          height: lh,
+          child: MediaQuery(
+            data: mq.copyWith(size: Size(lw, lh), viewInsets: EdgeInsets.zero, padding: EdgeInsets.zero, viewPadding: EdgeInsets.zero),
+            child: Navigator(
+              key: ValueKey(info.id),
+              onGenerateInitialRoutes: (nav, _) => [
+                MaterialPageRoute(maintainState: false, builder: (_) => _CloseOnShow(onShow: _close)),
+                MaterialPageRoute(builder: (_) => const _PanelChatList()),
+                MaterialPageRoute(builder: (_) => ChatScreen(info: info)),
+              ],
+            ),
+          ),
+        ),
+      );
+    });
   }
 
   /// A small grip in each corner: drag to make the panel smaller or bigger.
@@ -294,4 +328,97 @@ class _CloseOnShowState extends State<_CloseOnShow> {
 
   @override
   Widget build(BuildContext context) => const SizedBox();
+}
+
+
+/// All chats, so you can message anybody from the panel (reached with the back arrow of a chat).
+class _PanelChatList extends StatefulWidget {
+  const _PanelChatList();
+  @override
+  State<_PanelChatList> createState() => _PanelChatListState();
+}
+
+class _PanelChatListState extends State<_PanelChatList> {
+  List<ChatPreview> _chats = [];
+  bool _loading = true;
+  String _q = '';
+
+  String get _me => Supabase.instance.client.auth.currentUser?.id ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    ChatListRepo.load().then((v) {
+      if (mounted) setState(() {
+        _chats = v;
+        _loading = false;
+      });
+    }).catchError((_) {
+      if (mounted) setState(() => _loading = false);
+    });
+  }
+
+  String _preview(ChatPreview c) {
+    final l = c.last;
+    if (l == null) return '';
+    final k = l['kind'];
+    if (k == 'image') return '📷 Photo';
+    if (k == 'voice') return '🎤 Voice message';
+    return '${l['body'] ?? ''}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = _chats.where((c) => !c.archived && c.info.title(_me).toLowerCase().contains(_q.toLowerCase())).toList();
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.maybePop(context)),
+        title: const Text('Chats', style: TextStyle(fontWeight: FontWeight.w800)),
+      ),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: TextField(
+            onChanged: (v) => setState(() => _q = v),
+            decoration: InputDecoration(
+              hintText: 'Search',
+              prefixIcon: const Icon(Icons.search),
+              filled: true,
+              fillColor: HC.panel2,
+              contentPadding: const EdgeInsets.symmetric(vertical: 8),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+            ),
+          ),
+        ),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              : ListView.builder(
+                  itemCount: list.length,
+                  itemBuilder: (ctx, i) {
+                    final c = list[i];
+                    final title = c.info.title(_me);
+                    return ListTile(
+                      leading: Avatar(url: c.info.avatar(_me), name: title, group: c.info.isGroup),
+                      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: c.unread > 0 ? FontWeight.w800 : FontWeight.w600)),
+                      subtitle: Text(_preview(c), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      trailing: c.unread > 0
+                          ? Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(color: const Color(0xFFFF3B30), borderRadius: BorderRadius.circular(10)),
+                              child: Text('${c.unread}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                            )
+                          : null,
+                      onTap: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => ChatScreen(info: c.info))),
+                    );
+                  },
+                ),
+        ),
+      ]),
+    );
+  }
 }

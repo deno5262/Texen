@@ -24,6 +24,8 @@ import '../services/outbox.dart';
 import '../widgets/grow_button.dart';
 import '../widgets/hud.dart';
 import '../services/lock_service.dart';
+import '../services/translate_service.dart';
+import 'chat_info_screen.dart';
 import 'chat_search_screen.dart';
 import 'lock_screens.dart';
 import 'profile_screens.dart';
@@ -130,6 +132,7 @@ class _ChatScreenState extends State<ChatBody> {
 
   Set<String> _hidden = {};
   String? _pinnedId;
+  String _trIn = '', _trOut = '';
   Map<String, dynamic>? _pinnedMsg;
   Map<String, DateTime> _reads = {};
   String? _selectedId;
@@ -157,6 +160,7 @@ class _ChatScreenState extends State<ChatBody> {
   @override
   void initState() {
     super.initState();
+    _loadTr();
     _outSub = Outbox.sent.listen((row) {
       if (!mounted || row['conversation_id'] != _info.id) return;
       final i = _messages.indexWhere((x) => x['id'] == row['id']);
@@ -504,6 +508,29 @@ class _ChatScreenState extends State<ChatBody> {
     await Outbox.add(row);
   }
 
+  Future<void> _loadTr() async {
+    final a = await Translate.getIn(_info.id);
+    final b = await Translate.getOut(_info.id);
+    if (mounted) setState(() {
+      _trIn = a;
+      _trOut = b;
+    });
+  }
+
+  Future<void> _openInfo() async {
+    final r = await Navigator.push<String>(
+        context, MaterialPageRoute(builder: (_) => ChatInfoScreen(info: _info, onGroupTools: _showInfo)));
+    await _loadTr();
+    if (!mounted) return;
+    if (r == 'deleted') {
+      Navigator.pop(context);
+    } else if (r == 'search') {
+      final hit = await Navigator.push<Map<String, dynamic>>(
+          context, MaterialPageRoute(builder: (_) => ChatSearchScreen(info: _info)));
+      if (hit != null) _jumpTo(hit);
+    }
+  }
+
   Future<void> _sendText() async {
     final text = _input.text.trim();
     if (text.isEmpty) return;
@@ -526,7 +553,12 @@ class _ChatScreenState extends State<ChatBody> {
       }
       return;
     }
-    await _insert({'kind': 'text', 'body': text, if (reply != null) 'reply_to': reply['id']});
+    var out = text;
+    if (_trOut.isNotEmpty) {
+      final tr = await Translate.text(text, _trOut);
+      if (tr != null) out = tr;
+    }
+    await _insert({'kind': 'text', 'body': out, if (reply != null) 'reply_to': reply['id']});
   }
 
   void _call(bool video) {
@@ -1311,10 +1343,6 @@ class _ChatScreenState extends State<ChatBody> {
           ]),
         ),
         actions: [
-          if (!_info.isGroup && _info.other(_me) != null) ...[
-            IconButton(icon: const Icon(Icons.call_outlined), onPressed: () => _call(false)),
-            IconButton(icon: const Icon(Icons.videocam_outlined), onPressed: () => _call(true)),
-          ],
           IconButton(
               icon: const Icon(Icons.search),
               onPressed: () async {
@@ -1322,7 +1350,11 @@ class _ChatScreenState extends State<ChatBody> {
                     context, MaterialPageRoute(builder: (_) => ChatSearchScreen(info: _info)));
                 if (hit != null) _jumpTo(hit);
               }),
-          IconButton(icon: const Icon(Icons.info_outline), onPressed: _showInfo),
+          if (!_info.isGroup && _info.other(_me) != null) ...[
+            IconButton(icon: const Icon(Icons.call_outlined), onPressed: () => _call(false)),
+            IconButton(icon: const Icon(Icons.videocam_outlined), onPressed: () => _call(true)),
+          ],
+          IconButton(icon: const Icon(Icons.info_outline), onPressed: _openInfo),
         ],
       ),
       body: Column(children: [
@@ -1544,7 +1576,10 @@ class _ChatScreenState extends State<ChatBody> {
     } else if (m['kind'] == 'voice') {
       content = _voiceTile(m, fg);
     } else {
-      content = Text(m['body'] as String, style: TextStyle(color: fg, fontSize: 16, height: 1.25));
+      final st = TextStyle(color: fg, fontSize: 16, height: 1.25);
+      content = (!mine && _trIn.isNotEmpty && m['kind'] == 'text')
+          ? _TrText(key: ValueKey('${m['id']}|$_trIn'), text: m['body'] as String, lang: _trIn, style: st)
+          : Text(m['body'] as String, style: st);
     }
     final isImage = !deleted && m['kind'] == 'image' && !preview;
 
@@ -2044,4 +2079,41 @@ class _WavePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_WavePainter o) => o.progress != progress || o.bars != bars || o.color != color;
+}
+
+
+/// Shows a message translated into [lang] (with a small "translated" note); falls back to the original.
+class _TrText extends StatefulWidget {
+  final String text, lang;
+  final TextStyle style;
+  const _TrText({super.key, required this.text, required this.lang, required this.style});
+  @override
+  State<_TrText> createState() => _TrTextState();
+}
+
+class _TrTextState extends State<_TrText> {
+  String? _tr;
+  bool _showOrig = false;
+
+  @override
+  void initState() {
+    super.initState();
+    Translate.text(widget.text, widget.lang).then((v) {
+      if (mounted) setState(() => _tr = v);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_tr == null) return Text(widget.text, style: widget.style);
+    return GestureDetector(
+      onTap: () => setState(() => _showOrig = !_showOrig),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Text(_showOrig ? widget.text : _tr!, style: widget.style),
+        const SizedBox(height: 2),
+        Text(_showOrig ? 'মূল মেসেজ • ট্যাপ করুন' : 'অনুবাদ করা • ট্যাপ করলে মূল',
+            style: widget.style.copyWith(fontSize: 10, color: widget.style.color?.withOpacity(0.6))),
+      ]),
+    );
+  }
 }

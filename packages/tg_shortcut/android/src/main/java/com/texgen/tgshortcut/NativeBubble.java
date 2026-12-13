@@ -388,7 +388,7 @@ public class NativeBubble {
         x.setTextSize(24);
         x.setGravity(Gravity.CENTER);
         target.addView(x, new FrameLayout.LayoutParams(sz, sz));
-        WindowManager.LayoutParams p = lp(sz, sz, (sc[0] - sz) / 2, sc[1] - sz - dp(56), false);
+        WindowManager.LayoutParams p = lp(sz, sz, (sc[0] - sz) / 2, sc[1] - sz - dp(170), false);
         try { wm.addView(target, p); } catch (Throwable t) { target = null; }
     }
 
@@ -401,7 +401,7 @@ public class NativeBubble {
     private static void magnet() {
         if (target == null) return;
         int[] sc = screen();
-        int tcx = sc[0] / 2, tcy = sc[1] - dp(56) - dp(32);
+        int tcx = sc[0] / 2, tcy = sc[1] - dp(170) - dp(32);
         int hcx = headLp.x + headLp.width / 2, hcy = headLp.y + headLp.height / 2;
         double d = Math.hypot(tcx - hcx, tcy - hcy);
         boolean near = d < dp(95);
@@ -414,12 +414,18 @@ public class NativeBubble {
         snapped = near;
     }
 
+    /** A firm "snap": strong pulse, short gap, softer pulse. */
     private static void buzz() {
         try {
             android.os.Vibrator v = (android.os.Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
             if (v == null) return;
-            if (Build.VERSION.SDK_INT >= 26) v.vibrate(android.os.VibrationEffect.createOneShot(25, 180));
-            else v.vibrate(25);
+            if (Build.VERSION.SDK_INT >= 26) {
+                long[] t = new long[]{0, 28, 35, 22};
+                int[] a = new int[]{0, 255, 0, 140};
+                v.vibrate(android.os.VibrationEffect.createWaveform(t, a, -1));
+            } else {
+                v.vibrate(new long[]{0, 28, 35, 22}, -1);
+            }
         } catch (Throwable t) { }
     }
 
