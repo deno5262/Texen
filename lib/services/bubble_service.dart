@@ -131,6 +131,7 @@ class BubbleService {
         'anon': anon,
         'token': token,
         'uid': uid,
+        'avatarUrl': avatar,
       });
       await logDbg('native bubble: ${ok == true ? 'shown' : 'no overlay permission'}');
     } catch (e) {

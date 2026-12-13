@@ -8,6 +8,7 @@ import 'services/outbox.dart';
 import 'models.dart';
 import 'screens/chat_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/bubble_panel.dart';
 import 'screens/login_screen.dart';
 import 'services/bubble_service.dart';
 import 'services/call_service.dart';
@@ -21,6 +22,23 @@ final navigatorKey = GlobalKey<NavigatorState>();
 /// The floating bubble is a second small Flutter view; Android looks for this function in main.dart.
 @pragma('vm:entry-point')
 void overlayMain() => bubbleMain();
+
+/// The pull-down chat window of the floating bubble (BubbleActivity) starts here.
+@pragma('vm:entry-point')
+Future<void> bubbleChatMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
+  await loadLang();
+  await HC.loadTheme();
+  Outbox.init();
+  try {
+    await LockService.instance.init();
+  } catch (_) {}
+  try {
+    await Fx.init();
+  } catch (_) {}
+  runApp(const BubblePanelApp());
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

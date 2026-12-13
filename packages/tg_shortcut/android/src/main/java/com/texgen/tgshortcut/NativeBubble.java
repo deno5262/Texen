@@ -51,7 +51,7 @@ public class NativeBubble {
     }
 
     static class Conv {
-        String id, name;
+        String id, name, avatarUrl;
         Bitmap avatar;
         int unread;
         final List<Msg> msgs = new ArrayList<>();
@@ -65,13 +65,13 @@ public class NativeBubble {
     private static WindowManager wm;
     private static Context ctx;
     private static FrameLayout head, card;
-    private static LinearLayout panel;
+    private static FrameLayout target;
+    private static boolean snapped;
+    private static boolean panelOpen;
+    private static android.app.Activity panelActivity;
     private static TextView badge;
     private static ImageView headImg;
-    private static WindowManager.LayoutParams headLp, panelLp;
-    private static LinearLayout tabsRow, msgList;
-    private static ScrollView msgScroll;
-    private static EditText input;
+    private static WindowManager.LayoutParams headLp;
     private static final Runnable hideCard = new Runnable() {
         public void run() { removeCard(); }
     };
@@ -119,7 +119,7 @@ public class NativeBubble {
     // ---------------------------------------------------------------- entry points
 
     public static void show(final Context c, final String name, final String text, final byte[] icon, final String conv,
-                            final String url, final String anon, final String token, final String uid) {
+                            final String url, final String anon, final String token, final String uid, final String avatarUrl) {
         H.post(new Runnable() {
             public void run() {
                 try {
@@ -152,12 +152,12 @@ public class NativeBubble {
                     m.text = text == null ? "" : text;
                     cv.msgs.add(m);
                     while (cv.msgs.size() > 30) cv.msgs.remove(0);
-                    boolean seen = panel != null && selId.equals(cv.id);
+                    cv.avatarUrl = avatarUrl == null ? cv.avatarUrl : avatarUrl;
+                    boolean seen = panelOpen && selId.equals(cv.id);
                     if (!seen) cv.unread++;
                     ensureHead();
                     updateHead();
-                    if (panel != null) refreshPanel();
-                    else showCard(cv, m.text);
+                    if (!panelOpen) showCard(cv, m.text);
                 } catch (Throwable t) {
                     // never crash the app because of the bubble
                 }
@@ -171,7 +171,8 @@ public class NativeBubble {
                 try {
                     if (wm == null) return;
                     removeCard();
-                    removePanel();
+                    removeTarget();
+                    closePanel();
                     if (head != null) { wm.removeView(head); head = null; }
                     convs.clear();
                 } catch (Throwable t) { }
@@ -236,15 +237,21 @@ public class NativeBubble {
                             headLp.x = (int) (e.getRawX() + dx);
                             headLp.y = (int) (e.getRawY() + dy);
                             clampHead();
+                            showTarget();
+                            magnet();
                             try { wm.updateViewLayout(head, headLp); } catch (Throwable t) { }
                             if (card != null) removeCard();
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
-                        if (moved) {
+                        if (moved && snapped) {
+                            removeTarget();
+                            hide(ctx);
+                        } else if (moved) {
+                            removeTarget();
                             sp().edit().putInt("x", headLp.x).putInt("y", headLp.y).apply();
                         } else {
-                            if (panel != null) removePanel(); else showPanel();
+                            if (panelOpen) closePanel(); else openPanel();
                         }
                         return true;
                 }
@@ -353,7 +360,7 @@ public class NativeBubble {
         col.addView(t);
         card.addView(col);
         card.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { removeCard(); showPanel(); }
+            public void onClick(View v) { removeCard(); openPanel(); }
         });
         boolean right = headLp.x + headLp.width / 2 > s[0] / 2;
         int x = right ? headLp.x - w - dp(6) : headLp.x + headLp.width + dp(6);
@@ -363,35 +370,120 @@ public class NativeBubble {
         H.postDelayed(hideCard, 6000);
     }
 
-    // ---------------------------------------------------------------- the pull-down panel
+    // ---------------------------------------------------------------- remove target (drag the head onto the X)
 
-    private static void removePanel() {
+    private static void showTarget() {
+        if (target != null) return;
+        int sz = dp(64);
+        int[] sc = screen();
+        target = new FrameLayout(ctx);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(Color.parseColor("#CC1B2A40"));
+        g.setStroke(dp(2), Color.WHITE);
+        target.setBackground(g);
+        TextView x = new TextView(ctx);
+        x.setText("\u2715");
+        x.setTextColor(Color.WHITE);
+        x.setTextSize(24);
+        x.setGravity(Gravity.CENTER);
+        target.addView(x, new FrameLayout.LayoutParams(sz, sz));
+        WindowManager.LayoutParams p = lp(sz, sz, (sc[0] - sz) / 2, sc[1] - sz - dp(56), false);
+        try { wm.addView(target, p); } catch (Throwable t) { target = null; }
+    }
+
+    private static void removeTarget() {
+        try { if (target != null) wm.removeView(target); } catch (Throwable t) { }
+        target = null;
+        snapped = false;
+    }
+
+    private static void magnet() {
+        if (target == null) return;
+        int[] sc = screen();
+        int tcx = sc[0] / 2, tcy = sc[1] - dp(56) - dp(32);
+        int hcx = headLp.x + headLp.width / 2, hcy = headLp.y + headLp.height / 2;
+        double d = Math.hypot(tcx - hcx, tcy - hcy);
+        boolean near = d < dp(95);
+        if (near) {
+            headLp.x = tcx - headLp.width / 2;
+            headLp.y = tcy - headLp.height / 2;
+            try { wm.updateViewLayout(head, headLp); } catch (Throwable t) { }
+            if (!snapped) buzz();
+        }
+        snapped = near;
+    }
+
+    private static void buzz() {
         try {
-            if (input != null) {
-                android.view.inputmethod.InputMethodManager im =
-                        (android.view.inputmethod.InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                im.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            android.os.Vibrator v = (android.os.Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            if (v == null) return;
+            if (Build.VERSION.SDK_INT >= 26) v.vibrate(android.os.VibrationEffect.createOneShot(25, 180));
+            else v.vibrate(25);
+        } catch (Throwable t) { }
+    }
+
+    // ---------------------------------------------------------------- the real chat in a pull-down window (BubbleActivity)
+
+    public static void setPanel(android.app.Activity a, boolean open) {
+        panelOpen = open;
+        panelActivity = open ? a : null;
+    }
+
+    public static void markRead(String id) {
+        for (Conv c : convs) if (c.id.equals(id)) c.unread = 0;
+        selId = id;
+        H.post(new Runnable() {
+            public void run() { try { updateHead(); } catch (Throwable t) { } }
+        });
+    }
+
+    /** JSON list of the chats the bubble holds: [{id,name,avatar,unread}]. */
+    public static String state() {
+        JSONArray arr = new JSONArray();
+        try {
+            for (Conv c : convs) {
+                JSONObject o = new JSONObject();
+                o.put("id", c.id);
+                o.put("name", c.name);
+                o.put("avatar", c.avatarUrl == null ? "" : c.avatarUrl);
+                o.put("unread", c.unread);
+                arr.put(o);
             }
         } catch (Throwable t) { }
-        try { if (panel != null) wm.removeView(panel); } catch (Throwable t) { }
-        panel = null;
-        tabsRow = null;
-        msgList = null;
-        msgScroll = null;
-        input = null;
+        return arr.toString();
+    }
+
+    private static void closePanel() {
+        try { if (panelActivity != null) panelActivity.finish(); } catch (Throwable t) { }
+        panelOpen = false;
+        panelActivity = null;
+    }
+
+    private static void openPanel() {
+        removeCard();
+        if (convs.isEmpty()) return;
+        Conv pick = convs.get(0);
+        for (Conv c : convs) if (c.unread > 0) { pick = c; break; }
+        selId = pick.id;
+        pick.unread = 0;
         updateHead();
-    }
-
-    private static Conv selected() {
-        for (Conv c : convs) if (c.id.equals(selId)) return c;
-        return convs.isEmpty() ? null : convs.get(0);
-    }
-
-    private static void openApp(Conv c) {
         try {
-            if (c != null && !c.id.startsWith("_")) {
+            ctx.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                    .edit().putString("flutter.bubble_open", pick.id).commit();
+            Intent in = new Intent();
+            in.setClassName(ctx.getPackageName(), "com.texgen.texgen.BubbleActivity");
+            in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            in.putExtra("conv", pick.id);
+            ctx.startActivity(in);
+        } catch (Throwable t) { }
+    }
+
+    public static void openApp(String conv) {
+        try {
+            if (conv != null && conv.length() > 0 && !conv.startsWith("_")) {
                 ctx.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                        .edit().putString("flutter.pending_open", c.id).commit();
+                        .edit().putString("flutter.pending_open", conv).commit();
             }
             Intent in = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
             if (in != null) {
@@ -400,286 +492,5 @@ public class NativeBubble {
             }
         } catch (Throwable t) { }
         hide(ctx);
-    }
-
-    private static TextView iconBtn(String s, int sizeSp) {
-        TextView t = new TextView(ctx);
-        t.setText(s);
-        t.setTextColor(Color.WHITE);
-        t.setTextSize(sizeSp);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(10), dp(6), dp(10), dp(6));
-        return t;
-    }
-
-    private static void showPanel() {
-        removeCard();
-        if (panel != null) return;
-        if (convs.isEmpty()) return;
-        // open the chat that has unread messages first (newest), else the newest chat
-        Conv pick = convs.get(0);
-        for (Conv c : convs) if (c.unread > 0) { pick = c; break; }
-        selId = pick.id;
-        pick.unread = 0;
-        int[] s = screen();
-        int w = s[0] - dp(16);
-        panel = new LinearLayout(ctx);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(box(BG, 18, true));
-        panel.setPadding(dp(8), dp(6), dp(8), dp(8));
-
-        // header: conversation tabs + buttons (drag here to move the panel up/down)
-        LinearLayout top = new LinearLayout(ctx);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        HorizontalScrollView hs = new HorizontalScrollView(ctx);
-        hs.setHorizontalScrollBarEnabled(false);
-        tabsRow = new LinearLayout(ctx);
-        tabsRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabsRow.setGravity(Gravity.CENTER_VERTICAL);
-        hs.addView(tabsRow);
-        top.addView(hs, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        TextView open = iconBtn("↗", 20);
-        open.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { openApp(selected()); }
-        });
-        top.addView(open);
-        TextView up = iconBtn("▲", 16);
-        up.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { removePanel(); }
-        });
-        top.addView(up);
-        TextView x = iconBtn("✕", 18);
-        x.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { hide(ctx); }
-        });
-        top.addView(x);
-        top.setOnTouchListener(new View.OnTouchListener() {
-            float dy, sy;
-            boolean drag;
-            public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        sy = e.getRawY(); dy = panelLp.y - sy; drag = false;
-                        return true; // only reached on empty header space; buttons / tabs take their own taps
-                    case MotionEvent.ACTION_MOVE:
-                        if (Math.abs(e.getRawY() - sy) > dp(10)) drag = true;
-                        if (drag) {
-                            int[] sc = screen();
-                            panelLp.y = (int) Math.max(statusBar(), Math.min(sc[1] / 2, e.getRawY() + dy));
-                            try { wm.updateViewLayout(panel, panelLp); } catch (Throwable t) { }
-                            return true;
-                        }
-                        return false;
-                }
-                return false;
-            }
-        });
-        panel.addView(top);
-
-        msgList = new LinearLayout(ctx);
-        msgList.setOrientation(LinearLayout.VERTICAL);
-        msgScroll = new ScrollView(ctx);
-        msgScroll.addView(msgList);
-        panel.addView(msgScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (int) (s[1] * 0.34f)));
-
-        // reply row
-        LinearLayout bar = new LinearLayout(ctx);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        input = new EditText(ctx);
-        input.setHint("Reply…");
-        input.setHintTextColor(Color.parseColor("#6B7F95"));
-        input.setTextColor(Color.WHITE);
-        input.setTextSize(14);
-        input.setMaxLines(3);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        input.setBackground(box(Color.parseColor("#162033"), 20, false));
-        input.setPadding(dp(14), dp(8), dp(14), dp(8));
-        bar.addView(input, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        TextView send = iconBtn("➤", 22);
-        send.setTextColor(CYAN);
-        send.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                String t = input.getText().toString().trim();
-                if (t.length() == 0) return;
-                input.setText("");
-                sendReply(selected(), t);
-            }
-        });
-        bar.addView(send);
-        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        bl.topMargin = dp(6);
-        panel.addView(bar, bl);
-
-        panelLp = lp(w, WindowManager.LayoutParams.WRAP_CONTENT, dp(8), statusBar() + dp(6), true);
-        panel.setOnTouchListener(new View.OnTouchListener() {
-            public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_OUTSIDE) { removePanel(); return true; }
-                return false;
-            }
-        });
-        try { wm.addView(panel, panelLp); } catch (Throwable e) { panel = null; return; }
-        refreshPanel();
-        updateHead();
-    }
-
-    private static void refreshPanel() {
-        if (panel == null || tabsRow == null) return;
-        Conv sel = selected();
-        if (sel == null) { removePanel(); return; }
-        selId = sel.id;
-        sel.unread = 0;
-        // tabs
-        tabsRow.removeAllViews();
-        for (final Conv c : convs) {
-            FrameLayout cell = new FrameLayout(ctx);
-            boolean on = c == sel;
-            int sz = on ? 46 : 40;
-            cell.addView(avatarView(c, sz, on), new FrameLayout.LayoutParams(dp(sz), dp(sz)));
-            if (c.unread > 0) {
-                TextView b = new TextView(ctx);
-                b.setText(String.valueOf(c.unread));
-                b.setTextColor(Color.WHITE);
-                b.setTextSize(10);
-                b.setTypeface(Typeface.DEFAULT_BOLD);
-                b.setGravity(Gravity.CENTER);
-                GradientDrawable bd = new GradientDrawable();
-                bd.setShape(GradientDrawable.OVAL);
-                bd.setColor(RED);
-                b.setBackground(bd);
-                FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(dp(18), dp(18));
-                bp.gravity = Gravity.TOP | Gravity.END;
-                cell.addView(b, bp);
-            }
-            cell.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) {
-                    selId = c.id;
-                    c.unread = 0;
-                    refreshPanel();
-                    updateHead();
-                }
-            });
-            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(dp(on ? 46 : 40), dp(on ? 46 : 40));
-            cl.rightMargin = dp(8);
-            tabsRow.addView(cell, cl);
-        }
-        // messages
-        msgList.removeAllViews();
-        TextView title = new TextView(ctx);
-        title.setText(sel.name);
-        title.setTextColor(CYAN);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(14);
-        title.setPadding(dp(4), dp(8), 0, dp(4));
-        msgList.addView(title);
-        for (Msg m : sel.msgs) {
-            TextView t = new TextView(ctx);
-            t.setText(m.state.length() > 0 ? m.text + "  (" + m.state + ")" : m.text);
-            t.setTextSize(14);
-            t.setPadding(dp(12), dp(7), dp(12), dp(7));
-            t.setMaxWidth((int) (screen()[0] * 0.68f));
-            if (m.mine) {
-                t.setTextColor(Color.parseColor("#001018"));
-                t.setBackground(box(CYAN, 16, false));
-            } else {
-                t.setTextColor(Color.WHITE);
-                t.setBackground(box(Color.parseColor("#1B2A40"), 16, false));
-            }
-            LinearLayout.LayoutParams lpm = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lpm.gravity = m.mine ? Gravity.END : Gravity.START;
-            lpm.topMargin = dp(3);
-            msgList.addView(t, lpm);
-        }
-        msgScroll.post(new Runnable() {
-            public void run() { if (msgScroll != null) msgScroll.fullScroll(View.FOCUS_DOWN); }
-        });
-    }
-
-    // ---------------------------------------------------------------- replying from the panel
-
-    private static void sendReply(final Conv c, final String text) {
-        if (c == null) return;
-        final Msg m = new Msg();
-        m.text = text;
-        m.mine = true;
-        m.state = "sending";
-        c.msgs.add(m);
-        refreshPanel();
-        if (c.id.startsWith("_") || authUid.length() == 0) {
-            m.state = "open app";
-            refreshPanel();
-            return;
-        }
-        final String mid = UUID.randomUUID().toString();
-        final Context app = ctx;
-        new Thread(new Runnable() {
-            public void run() {
-                boolean ok = false;
-                try {
-                    JSONObject o = new JSONObject();
-                    o.put("id", mid);
-                    o.put("conversation_id", c.id);
-                    o.put("sender_id", authUid);
-                    o.put("kind", "text");
-                    o.put("body", text);
-                    ok = post(authUrl + "/rest/v1/messages", o.toString(), "return=minimal");
-                    if (ok) {
-                        JSONObject p = new JSONObject();
-                        p.put("message_id", mid);
-                        post(authUrl + "/functions/v1/send-push", p.toString(), null);
-                    }
-                } catch (Throwable t) { ok = false; }
-                if (!ok) queueForApp(app, mid, c.id, text);
-                final boolean sent = ok;
-                H.post(new Runnable() {
-                    public void run() {
-                        m.state = sent ? "" : "queued";
-                        if (panel != null) refreshPanel();
-                    }
-                });
-            }
-        }).start();
-    }
-
-    private static boolean post(String url, String body, String prefer) {
-        HttpURLConnection con = null;
-        try {
-            con = (HttpURLConnection) new URL(url).openConnection();
-            con.setRequestMethod("POST");
-            con.setConnectTimeout(8000);
-            con.setReadTimeout(10000);
-            con.setDoOutput(true);
-            con.setRequestProperty("Content-Type", "application/json");
-            con.setRequestProperty("apikey", authAnon);
-            con.setRequestProperty("Authorization", "Bearer " + authToken);
-            if (prefer != null) con.setRequestProperty("Prefer", prefer);
-            OutputStream os = con.getOutputStream();
-            os.write(body.getBytes("UTF-8"));
-            os.close();
-            int code = con.getResponseCode();
-            return code >= 200 && code < 300;
-        } catch (Throwable t) {
-            return false;
-        } finally {
-            if (con != null) con.disconnect();
-        }
-    }
-
-    /** Could not send now: leave it in the app's own outbox, which sends it as soon as the app runs. */
-    private static void queueForApp(Context app, String id, String conv, String text) {
-        try {
-            SharedPreferences fp = app.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE);
-            String raw = fp.getString("flutter.outbox", null);
-            JSONArray arr = raw == null ? new JSONArray() : new JSONArray(raw);
-            JSONObject o = new JSONObject();
-            o.put("id", id);
-            o.put("conversation_id", conv);
-            o.put("sender_id", authUid);
-            o.put("kind", "text");
-            o.put("body", text);
-            arr.put(o);
-            fp.edit().putString("flutter.outbox", arr.toString()).commit();
-        } catch (Throwable t) { }
     }
 }
