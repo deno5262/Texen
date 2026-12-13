@@ -52,6 +52,24 @@ public class TgShortcutPlugin implements FlutterPlugin, MethodCallHandler {
             }
             return;
         }
+        if ("bubbleShow".equals(call.method)) {
+            try {
+                String n = call.argument("name");
+                String tx = call.argument("text");
+                String cv = call.argument("conv");
+                byte[] ic = call.argument("icon");
+                NativeBubble.show(context, n, tx, ic, cv);
+                result.success(NativeBubble.canDraw(context));
+            } catch (Throwable t) {
+                result.success(false);
+            }
+            return;
+        }
+        if ("bubbleHide".equals(call.method)) {
+            try { NativeBubble.hide(context); } catch (Throwable t) { }
+            result.success(true);
+            return;
+        }
         if (!"publish".equals(call.method)) {
             result.notImplemented();
             return;

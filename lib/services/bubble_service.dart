@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'avatar_cache.dart';
+
 /// Floating chat bubble (draws over other apps) shown when a message arrives while TextGen is closed.
 class BubbleService {
   static const _key = 'bubbles_on';
@@ -89,42 +91,22 @@ class BubbleService {
     }
   }
 
-  /// Shows (or updates) the floating head with a small message pop-up.
+  static const _ch = MethodChannel('textgen/shortcut');
+
+  /// Shows (or updates) the floating head with a small message pop-up (drawn natively, no Flutter view).
   static Future<void> show(String name, {String text = '', String avatar = '', String conv = ''}) async {
-    SharedPreferences? gp;
     try {
       if (!await isOn()) return;
-      if (!await FlutterOverlayWindow.isPermissionGranted()) return;
-      gp = await SharedPreferences.getInstance();
-      await gp.setString('bubble_guard', '$_tok:${DateTime.now().millisecondsSinceEpoch}');
-      final payload = jsonEncode({'name': name, 'text': text, 'avatar': avatar, 'conv': conv, 'k': DateTime.now().microsecondsSinceEpoch});
-      if (await FlutterOverlayWindow.isActive()) {
-        await FlutterOverlayWindow.shareData(payload);
-        return;
+      Uint8List? icon;
+      if (avatar.isNotEmpty) {
+        try {
+          icon = await AvatarCache.load(avatar);
+        } catch (_) {}
       }
-      await FlutterOverlayWindow.showOverlay(
-        height: 84,
-        width: 84,
-        enableDrag: true,
-        // top-left origin, so x / y are plain screen coordinates and can be clamped exactly
-        alignment: OverlayAlignment.topLeft,
-        overlayTitle: 'TextGen',
-        overlayContent: 'Chat bubble',
-        positionGravity: PositionGravity.none, // stays exactly where it is dropped
-      );
-      // the overlay's own Flutter engine can take a while to start on a cold phone:
-      // send the same message a few times (it ignores repeats) so it is never lost
-      for (final ms in [900, 1500, 3000]) {
-        await Future.delayed(Duration(milliseconds: ms));
-        if (!await FlutterOverlayWindow.isActive()) continue;
-        await FlutterOverlayWindow.shareData(payload);
-      }
+      final ok = await _ch.invokeMethod('bubbleShow', {'name': name, 'text': text, 'icon': icon, 'conv': conv});
+      await logDbg('native bubble: ${ok == true ? 'shown' : 'no overlay permission'}');
     } catch (e) {
       logErr('show: $e');
-    } finally {
-      try {
-        await gp?.remove('bubble_guard');
-      } catch (_) {}
     }
   }
 
@@ -142,6 +124,9 @@ class BubbleService {
   }
 
   static Future<void> hide() async {
+    try {
+      await _ch.invokeMethod('bubbleHide');
+    } catch (_) {}
     try {
       if (await FlutterOverlayWindow.isActive()) await FlutterOverlayWindow.closeOverlay();
     } catch (_) {}
