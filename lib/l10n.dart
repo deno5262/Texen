@@ -32,6 +32,13 @@ String t(BuildContext c, String key) {
 
 const Map<String, Map<String, String>> _s = {
   'bn': {
+    'trBanglishSend': 'আমি বাংলিশে লিখি',
+    'trBanglishSendSub': 'বাংলিশ আগে বাংলায় করে তারপর অনুবাদ হবে',
+    'trBanglishRead': 'সে বাংলিশে লেখে',
+    'trPreview': 'পাঠানোর আগে দেখে নিন',
+    'trPreviewSub': 'অনুবাদ দেখাবে, ভুল থাকলে ঠিক করে পাঠাতে পারবেন',
+    'trCheck': 'অনুবাদটা দেখে নিন',
+    'trSendBtn': 'পাঠান',
     'trViewSent': 'যা পাঠানো হয়েছে দেখুন/এডিট',
     'trTitle': 'ট্রান্সলেটর',
     'trToggleSub': 'মেসেজে ট্রান্সলেট বাটন দেখান',
@@ -351,6 +358,13 @@ const Map<String, Map<String, String>> _s = {
     'remindLabel': 'রিমাইন্ডার',
   },
   'en': {
+    'trBanglishSend': 'I write Banglish',
+    'trBanglishSendSub': 'Banglish is turned into Bangla first, then translated',
+    'trBanglishRead': 'They write Banglish',
+    'trPreview': 'Check before sending',
+    'trPreviewSub': 'Shows the translation so you can fix it first',
+    'trCheck': 'Check the translation',
+    'trSendBtn': 'Send',
     'trViewSent': 'View / edit what was sent',
     'trTitle': 'Translator',
     'trToggleSub': 'Show a translate button on messages',

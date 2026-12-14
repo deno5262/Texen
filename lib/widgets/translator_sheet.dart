@@ -50,6 +50,7 @@ Future<void> showTranslatorSheet(
   return showModalBottomSheet(
     context: context,
     backgroundColor: HC.panel,
+    isScrollControlled: true,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, set) {
         void change(void Function() f) {
@@ -60,7 +61,7 @@ Future<void> showTranslatorSheet(
 
         String nm(String c) => c.isEmpty ? t(ctx, 'trOff') : (Translate.langs[c] ?? c);
         return SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
+          child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
             Padding(
               padding: const EdgeInsets.all(16),
               child: Row(children: [
@@ -94,6 +95,26 @@ Future<void> showTranslatorSheet(
               value: st.auto,
               onChanged: (v) => change(() => st.auto = v),
             ),
+            SwitchListTile(
+              activeColor: HC.cyan,
+              title: Text(t(ctx, 'trBanglishSend')),
+              subtitle: Text(t(ctx, 'trBanglishSendSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+              value: st.banglishSend,
+              onChanged: (v) => change(() => st.banglishSend = v),
+            ),
+            SwitchListTile(
+              activeColor: HC.cyan,
+              title: Text(t(ctx, 'trBanglishRead')),
+              value: st.banglishRead,
+              onChanged: (v) => change(() => st.banglishRead = v),
+            ),
+            SwitchListTile(
+              activeColor: HC.cyan,
+              title: Text(t(ctx, 'trPreview')),
+              subtitle: Text(t(ctx, 'trPreviewSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+              value: st.preview,
+              onChanged: (v) => change(() => st.preview = v),
+            ),
             if (onTranslateThis != null && !st.auto)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -111,7 +132,7 @@ Future<void> showTranslatorSheet(
                 ),
               ),
             const SizedBox(height: 6),
-          ]),
+          ])),
         );
       },
     ),

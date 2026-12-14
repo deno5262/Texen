@@ -531,8 +531,44 @@ class _ChatScreenState extends State<ChatBody> {
   Future<void> _translateMsg(Map<String, dynamic> m) async {
     final id = '${m['id']}';
     if (_tr.showLang.isEmpty || _trCache.containsKey('$id|${_tr.showLang}')) return;
-    final out = await Translate.text(m['body'] as String, _tr.showLang);
+    final out = await Translate.text(m['body'] as String, _tr.showLang, fromBanglish: _tr.banglishRead);
     if (out != null && mounted) setState(() => _trCache['$id|${_tr.showLang}'] = out);
+  }
+
+  Future<String?> _checkTranslation(String original, String translated) {
+    final c = TextEditingController(text: translated);
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: HC.panel,
+        title: Text(t(ctx, 'trCheck')),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(original, style: TextStyle(color: HC.dim)),
+            const SizedBox(height: 10),
+            TextField(controller: c, maxLines: null, autofocus: true),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t(ctx, 'cancel'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, c.text.trim().isEmpty ? translated : c.text.trim()),
+              child: Text(t(ctx, 'trSendBtn'))),
+        ],
+      ),
+    );
+  }
+
+  /// The last few messages, so the translator understands short or unclear lines.
+  String _ctx() {
+    final out = <String>[];
+    for (final m in _messages) {
+      if (m['kind'] == 'text' && !CallLog.isCall(m['body']) && m['deleted_at'] == null) {
+        out.add('${m['sender_id'] == _me ? 'Me' : 'Them'}: ${m['body_orig'] ?? m['body']}');
+        if (out.length >= 4) break;
+      }
+    }
+    return out.reversed.join('\n');
   }
 
   Future<void> _translatorFor(Map<String, dynamic> m) async {
@@ -662,7 +698,20 @@ class _ChatScreenState extends State<ChatBody> {
     // translation first (only the words), then the template symbols are wrapped around both versions
     String? translated;
     if (_tr.enabled && _tr.auto && _tr.sendLang.isNotEmpty) {
-      translated = await Translate.text(text, _tr.sendLang);
+      translated = await Translate.text(text, _tr.sendLang, fromBanglish: _tr.banglishSend);
+      // let me check (and fix) the translation before it goes
+      if (translated != null && _tr.preview && mounted) {
+        final edited = await _checkTranslation(text, translated);
+        if (edited == null) {
+          // cancelled: give the text back
+          if (mounted) {
+            _input.text = text;
+            _onChanged(text);
+          }
+          return;
+        }
+        translated = edited;
+      }
     }
     if (!Templates.loaded) await Templates.load();
     final tpl = _tplPick ?? (Templates.auto ? Templates.forText(text) : null);

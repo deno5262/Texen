@@ -57,12 +57,12 @@ class Translate {
           .maybeSingle()
           .timeout(const Duration(seconds: 5));
       if (r == null) return null;
-      final st = TrSettings(
-        enabled: r['enabled'] == true,
-        auto: r['auto'] == true,
-        showLang: '${r['show_lang'] ?? ''}',
-        sendLang: '${r['send_lang'] ?? ''}',
-      );
+      final local = await load(conv);
+      final st = local.copy()
+        ..enabled = r['enabled'] == true
+        ..auto = r['auto'] == true
+        ..showLang = '${r['show_lang'] ?? ''}'
+        ..sendLang = '${r['send_lang'] ?? ''}';
       final p = await SharedPreferences.getInstance();
       await p.setString('trs_$conv', jsonEncode(st.toJson()));
       return st;
@@ -89,13 +89,54 @@ class Translate {
     } catch (_) {}
   }
 
+  /// Banglish (Bangla typed in English letters) -> Bangla script, using Google's input-tools service.
+  /// Returns null when it fails. Text without Latin letters is returned unchanged.
+  static Future<String?> banglish(String s) async {
+    if (!RegExp(r'[A-Za-z]').hasMatch(s)) return s;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final uri = Uri.https('inputtools.google.com', '/request', {
+        'text': s,
+        'itc': 'bn-t-i0-und',
+        'num': '1',
+        'cp': '0',
+        'cs': '1',
+        'ie': 'utf-8',
+        'oe': 'utf-8',
+        'app': 'test',
+      });
+      final req = await client.getUrl(uri);
+      final res = await req.close().timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final j = jsonDecode(await res.transform(utf8.decoder).join()) as List;
+      if (j[0] != 'SUCCESS') return null;
+      final out = ((j[1] as List)[0] as List)[1] as List;
+      final bn = '${out[0]}'.trim();
+      return bn.isEmpty ? null : bn;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   /// Returns the translation, or null when it could not be translated (or needs no translation).
-  static Future<String?> text(String src, String to) async {
+  /// With [fromBanglish] the text is first turned into Bangla script, then translated.
+  static Future<String?> text(String src, String to, {String ctx = '', bool fromBanglish = false}) async {
     final s = src.trim();
     if (s.isEmpty || to.isEmpty) return null;
-    final key = '$to|$s';
+    final key = '$to|${fromBanglish ? 'b|' : ''}$s';
     final hit = _cache[key];
     if (hit != null) return hit;
+    var input = s;
+    if (fromBanglish) input = (await banglish(s)) ?? s;
+    final out = await _plain(input, to);
+    if (out == null || out.isEmpty || out == s) return null;
+    _cache[key] = out;
+    return out;
+  }
+
+  static Future<String?> _plain(String s, String to) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
       final uri = Uri.https('translate.googleapis.com', '/translate_a/single', {
@@ -110,12 +151,7 @@ class Translate {
       if (res.statusCode != 200) return null;
       final body = await res.transform(utf8.decoder).join();
       final j = jsonDecode(body) as List;
-      final parts = j[0] as List;
-      final out = parts.map((e) => (e as List)[0] as String).join();
-      final srcLang = j.length > 2 ? '${j[2]}' : '';
-      if (srcLang == to.split('-').first || out.trim() == s) return null; // already in that language
-      _cache[key] = out;
-      return out;
+      return (j[0] as List).map((e) => (e as List)[0] as String).join();
     } catch (_) {
       return null;
     } finally {
@@ -129,16 +165,45 @@ class TrSettings {
   bool auto; // translate automatically (incoming and outgoing)
   String showLang; // language I read
   String sendLang; // language my messages go in
-  TrSettings({this.enabled = false, this.auto = false, this.showLang = '', this.sendLang = ''});
+  bool banglishSend; // I type Banglish
+  bool banglishRead; // they type Banglish
+  bool preview; // show the translation for a check before it is sent
+  TrSettings({
+    this.enabled = false,
+    this.auto = false,
+    this.showLang = '',
+    this.sendLang = '',
+    this.banglishSend = false,
+    this.banglishRead = false,
+    this.preview = true,
+  });
 
   factory TrSettings.fromJson(Map<String, dynamic> j) => TrSettings(
         enabled: j['enabled'] == true,
         auto: j['auto'] == true,
         showLang: '${j['show'] ?? ''}',
         sendLang: '${j['send'] ?? ''}',
+        banglishSend: j['bs'] == true,
+        banglishRead: j['br'] == true,
+        preview: j['pv'] != false,
       );
 
-  Map<String, dynamic> toJson() => {'enabled': enabled, 'auto': auto, 'show': showLang, 'send': sendLang};
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'auto': auto,
+        'show': showLang,
+        'send': sendLang,
+        'bs': banglishSend,
+        'br': banglishRead,
+        'pv': preview,
+      };
 
-  TrSettings copy() => TrSettings(enabled: enabled, auto: auto, showLang: showLang, sendLang: sendLang);
+  TrSettings copy() => TrSettings(
+      enabled: enabled,
+      auto: auto,
+      showLang: showLang,
+      sendLang: sendLang,
+      banglishSend: banglishSend,
+      banglishRead: banglishRead,
+      preview: preview);
 }
