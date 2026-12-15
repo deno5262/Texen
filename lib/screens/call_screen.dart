@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
+import '../services/ringtone_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -52,6 +53,9 @@ class _CallScreenState extends State<CallScreen> {
   bool _camOff = false;
   bool _ending = false;
   bool _everConnected = false;
+  bool _sharing = false; // I am sharing my screen
+  bool _remoteVideo = false; // the other side sends video (camera or screen)
+  MediaStream? _screen;
   Timer? _timeout, _tick, _vib;
   AudioPlayer? _ring;
   int _seconds = 0;
@@ -159,8 +163,20 @@ class _CallScreenState extends State<CallScreen> {
     _pc!.onTrack = (e) {
       if (e.streams.isNotEmpty) {
         _remoteR.srcObject = e.streams[0];
-        if (mounted) setState(() {});
       }
+      if (e.track.kind == 'video') {
+        _remoteVideo = true;
+        e.track.onMute = () {
+          if (mounted) setState(() => _remoteVideo = false);
+        };
+        e.track.onUnMute = () {
+          if (mounted) setState(() => _remoteVideo = true);
+        };
+        e.track.onEnded = () {
+          if (mounted) setState(() => _remoteVideo = false);
+        };
+      }
+      if (mounted) setState(() {});
     };
     _pc!.onConnectionState = (s) {
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) _onConnected();
@@ -185,8 +201,79 @@ class _CallScreenState extends State<CallScreen> {
     }
   }
 
+  /// Sends a fresh offer on the open connection (used when a screen-share track is added or removed).
+  Future<void> _renegotiate() async {
+    final pc = _pc;
+    if (pc == null) return;
+    final offer = await pc.createOffer({});
+    await pc.setLocalDescription(offer);
+    _send('offer', {'sdp': offer.sdp, 'type': offer.type});
+  }
+
+  Future<RTCRtpSender?> _videoSender() async {
+    final pc = _pc;
+    if (pc == null) return null;
+    for (final snd in await pc.getSenders()) {
+      if (snd.track?.kind == 'video') return snd;
+    }
+    return null;
+  }
+
+  Future<void> _toggleShare() async {
+    if (_pc == null || _phase != _Phase.connected) return;
+    if (_sharing) {
+      await _stopShare();
+      return;
+    }
+    try {
+      final s = await navigator.mediaDevices.getDisplayMedia({'video': true, 'audio': false});
+      final tracks = s.getVideoTracks();
+      if (tracks.isEmpty) return;
+      final track = tracks.first;
+      track.onEnded = () => _stopShare();
+      _screen = s;
+      final vs = await _videoSender();
+      if (vs != null) {
+        await vs.replaceTrack(track); // video call: the screen replaces the camera
+      } else {
+        await _pc!.addTrack(track, s); // voice call: a video track is added
+        await _renegotiate();
+      }
+      if (mounted) setState(() => _sharing = true);
+    } catch (_) {
+      _screen = null;
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'shareFailed'))));
+    }
+  }
+
+  Future<void> _stopShare() async {
+    if (!_sharing && _screen == null) return;
+    final scr = _screen;
+    _screen = null;
+    if (mounted) setState(() => _sharing = false);
+    try {
+      final vs = await _videoSender();
+      final cams = _local?.getVideoTracks() ?? <MediaStreamTrack>[];
+      if (vs != null) {
+        if (cams.isNotEmpty) {
+          await vs.replaceTrack(cams.first); // back to the camera
+        } else {
+          await _pc?.removeTrack(vs);
+          await _renegotiate();
+        }
+      }
+    } catch (_) {}
+    try {
+      for (final tr in scr?.getTracks() ?? <MediaStreamTrack>[]) {
+        await tr.stop();
+      }
+      await scr?.dispose();
+    } catch (_) {}
+  }
+
   Future<void> _onOffer(Map<String, dynamic> p) async {
-    if (p['from'] == _me || widget.isCaller) return;
+    if (p['from'] == _me) return;
+    if (widget.isCaller && _pc == null) return;
     try {
       if (_pc == null) await _createPc();
       await _pc!.setRemoteDescription(RTCSessionDescription(p['sdp'] as String?, p['type'] as String?));
@@ -308,6 +395,12 @@ class _CallScreenState extends State<CallScreen> {
       await _local?.dispose();
     } catch (_) {}
     try {
+      for (final tr in _screen?.getTracks() ?? <MediaStreamTrack>[]) {
+        await tr.stop();
+      }
+      await _screen?.dispose();
+    } catch (_) {}
+    try {
       await _pc?.close();
     } catch (_) {}
     final r = _room;
@@ -317,13 +410,8 @@ class _CallScreenState extends State<CallScreen> {
 
   // ---------------- ring ----------------
   Future<void> _startRing() async {
-    try {
-      final p = AudioPlayer();
-      _ring = p;
-      await p.setReleaseMode(ReleaseMode.loop);
-      await p.setVolume(widget.isCaller ? 0.35 : 1.0);
-      await p.play(AssetSource('sounds/ring.wav'));
-    } catch (_) {}
+    // incoming: the chosen ringtone, loud, looping. outgoing: the same tone, quieter (ringback)
+    _ring = await Ringtone.start(loop: true, volume: widget.isCaller ? 0.4 : 1.0);
     if (!widget.isCaller) {
       _vib = Timer.periodic(const Duration(milliseconds: 1500), (_) => HapticFeedback.heavyImpact());
     }
@@ -333,7 +421,7 @@ class _CallScreenState extends State<CallScreen> {
     _vib?.cancel();
     final p = _ring;
     _ring = null;
-    p?.stop().then((_) => p.dispose());
+    Ringtone.stop(p);
   }
 
   @override
@@ -372,7 +460,7 @@ class _CallScreenState extends State<CallScreen> {
     }
   }
 
-  Widget _round(IconData icon, VoidCallback onTap, {Color? bg, bool active = false, double size = 62}) {
+  Widget _round(IconData icon, VoidCallback onTap, {Color? bg, bool active = false, double size = 56}) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -389,14 +477,15 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final showVideo = _video && _phase == _Phase.connected && _remoteR.srcObject != null;
+    final showVideo = (_video || _remoteVideo) && _phase == _Phase.connected && _remoteR.srcObject != null;
     final incomingRinging = !widget.isCaller && _phase == _Phase.ringing;
+    final fit = (_remoteVideo && !_video) ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover;
     return PopScope(
       canPop: _phase == _Phase.ended,
       child: Scaffold(
         backgroundColor: const Color(0xFF050A14),
         body: Stack(children: [
-          if (showVideo) Positioned.fill(child: RTCVideoView(_remoteR, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)),
+          if (showVideo) Positioned.fill(child: RTCVideoView(_remoteR, objectFit: fit)),
           if (!showVideo)
             Positioned.fill(
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -433,6 +522,27 @@ class _CallScreenState extends State<CallScreen> {
                 child: RTCVideoView(_localR, mirror: true, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
               ),
             ),
+          if (_sharing)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              child: SafeArea(
+                child: GestureDetector(
+                  onTap: _toggleShare,
+                  child: Container(
+                    margin: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(color: HC.red, borderRadius: BorderRadius.circular(20)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      const Icon(Icons.screen_share, size: 18, color: Colors.white),
+                      const SizedBox(width: 8),
+                      Flexible(child: Text(t(context, 'sharingNow'), style: const TextStyle(color: Colors.white))),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
           Positioned(
             left: 0,
             right: 0,
@@ -453,7 +563,7 @@ class _CallScreenState extends State<CallScreen> {
                           Text(t(context, 'accept'), style: TextStyle(color: HC.dim)),
                         ]),
                       ])
-                    : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                    : Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center, spacing: 14, runSpacing: 14, children: [
                         _round(_muted ? Icons.mic_off : Icons.mic, () {
                           setState(() => _muted = !_muted);
                           for (final tr in _local?.getAudioTracks() ?? <MediaStreamTrack>[]) {
@@ -476,6 +586,8 @@ class _CallScreenState extends State<CallScreen> {
                             if (v != null && v.isNotEmpty) Helper.switchCamera(v.first);
                           }),
                         ],
+                        if (_phase == _Phase.connected)
+                          _round(_sharing ? Icons.stop_screen_share : Icons.screen_share, _toggleShare, active: _sharing),
                         _round(Icons.call_end, () => _finish(t(context, 'callEnded'), signal: true),
                             bg: const Color(0xFFE53935), size: 70),
                       ]),

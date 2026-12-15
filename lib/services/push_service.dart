@@ -181,7 +181,7 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
     messages: [Message(text, DateTime.now(), person)],
   );
   final quiet = bubbleOn;
-  final tone = await Fx.getTone();
+  final tone = await Fx.getTone(conv: conv);
   // our own tone: use a channel without system sound and play it ourselves (bubble mode is always silent here)
   final own = !quiet && tone != 'system';
   if (own) {
@@ -222,7 +222,7 @@ Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
   );
   // the notification is already posted; the bubble comes last, so a bubble problem can never cost the message
   if (bubbleOn) {
-    final tone0 = await Fx.getTone();
+    final tone0 = await Fx.getTone(conv: conv);
     Fx.playTone(tone0 == 'system' ? 'ping' : tone0); // the notification itself is silent in bubble mode
     await BubbleService.show(senderName,
         text: text, avatar: showAvatar ? (d['avatar'] as String? ?? '') : '', conv: conv);

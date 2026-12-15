@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -118,15 +120,43 @@ class Fx {
   }
 
   /// Notification tones the person can choose from.
-  static const tones = ['system', 'ping', 'chime', 'bell', 'drop', 'knock', 'pulse', 'sparkle', 'off'];
+  static const tones = [
+    'system', 'ping', 'chime', 'bell', 'drop', 'knock', 'pulse', 'sparkle',
+    'marimba', 'glass', 'xylo', 'bubble', 'coin', 'whistle', 'harp', 'tick', 'echo', 'doorbell', 'melody', 'soft',
+    'custom', 'off',
+  ];
 
-  static Future<String> getTone() async {
+  static Future<String?> customTonePath() async {
     try {
       final p = await SharedPreferences.getInstance();
       await p.reload();
+      return p.getString('notif_tone_path');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Tone for a chat: the chat's own choice if it has one, otherwise the global tone.
+  static Future<String> getTone({String? conv}) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      if (conv != null) {
+        final c = p.getString('tone_$conv');
+        if (c != null && c.isNotEmpty) return c;
+      }
       return p.getString('notif_tone') ?? 'system';
     } catch (_) {
       return 'system';
+    }
+  }
+
+  static Future<void> setConvTone(String conv, String? v) async {
+    final p = await SharedPreferences.getInstance();
+    if (v == null || v.isEmpty) {
+      await p.remove('tone_$conv');
+    } else {
+      await p.setString('tone_$conv', v);
     }
   }
 
@@ -141,7 +171,13 @@ class Fx {
       final p = AudioPlayer();
       await p.setAudioContext(AudioContextConfig(focus: AudioContextConfigFocus.mixWithOthers).build());
       p.onPlayerComplete.listen((_) => p.dispose());
-      await p.play(AssetSource('sounds/$tone.wav'), volume: 0.9);
+      if (tone == 'custom') {
+        final path = await customTonePath();
+        if (path == null || !File(path).existsSync()) return;
+        await p.play(DeviceFileSource(path), volume: 0.9);
+      } else {
+        await p.play(AssetSource('sounds/$tone.wav'), volume: 0.9);
+      }
     } catch (_) {}
   }
 

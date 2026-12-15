@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:record/record.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
@@ -128,6 +129,9 @@ class _ChatScreenState extends State<ChatBody> {
   RealtimeChannel? _typingCh;
   RealtimeChannel? _reactCh;
   Timer? _stopTyping;
+  Timer? _expTimer;
+  bool _rrOff = false; // read receipts off for this chat
+  bool _tyOff = false; // typing indicator off for this chat
   final Map<String, Timer> _typers = {};
   final Map<String, String> _typerNames = {};
   bool _shareName = false;
@@ -169,6 +173,11 @@ class _ChatScreenState extends State<ChatBody> {
   void initState() {
     super.initState();
     _loadTr();
+    _loadPrivacy();
+    // messages of a disappearing chat vanish from the screen as soon as their time is up
+    _expTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && _messages.any(_expired)) setState(() {});
+    });
     _outSub = Outbox.sent.listen((row) {
       if (!mounted || row['conversation_id'] != _info.id) return;
       final i = _messages.indexWhere((x) => x['id'] == row['id']);
@@ -440,7 +449,7 @@ class _ChatScreenState extends State<ChatBody> {
           .update({'last_read_at': now})
           .eq('conversation_id', _info.id)
           .eq('user_id', _me);
-      if (!_info.isGroup) {
+      if (!_info.isGroup && !_rrOff) {
         await _db
             .from('messages')
             .update({'seen_at': now})
@@ -454,6 +463,7 @@ class _ChatScreenState extends State<ChatBody> {
   // ---------- typing ----------
   void _onChanged(String text) {
     setState(() {});
+    if (_tyOff) return;
     final typing = text.isNotEmpty;
     _typingCh?.sendBroadcastMessage(
         event: 'typing', payload: {'user_id': _me, 'name': _myName, 'typing': typing});
@@ -663,8 +673,14 @@ class _ChatScreenState extends State<ChatBody> {
         context, MaterialPageRoute(builder: (_) => ChatInfoScreen(info: _info, onGroupTools: _showInfo)));
     final st = await Translate.load(_info.id);
     if (mounted) setState(() => _tr = st);
+    _loadPrivacy();
     if (!mounted) return;
-    if (r == 'deleted') {
+    if (r != null && r.startsWith('open:')) {
+      // a new group was made from the info page: go straight into it
+      final info = await ChatRepo.load(r.substring(5));
+      if (!mounted) return;
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => ChatScreen(info: info)));
+    } else if (r == 'deleted') {
       Navigator.pop(context);
     } else if (r == 'search') {
       final hit = await Navigator.push<Map<String, dynamic>>(
@@ -925,7 +941,24 @@ class _ChatScreenState extends State<ChatBody> {
 
   // ---------- v0.4 helpers ----------
   List<Map<String, dynamic>> get _visible =>
-      [for (final m in _messages) if (!_hidden.contains(m['id'])) m];
+      [for (final m in _messages) if (!_hidden.contains(m['id']) && !_expired(m)) m];
+
+  bool _expired(Map<String, dynamic> m) {
+    final e = m['expires_at'] as String?;
+    return e != null && DateTime.tryParse(e)?.isBefore(DateTime.now().toUtc()) == true;
+  }
+
+  Future<void> _loadPrivacy() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      _rrOff = p.getBool('rr_off_${_info.id}') ?? false;
+      _tyOff = p.getBool('ty_off_${_info.id}') ?? false;
+      if (mounted) setState(() {});
+    } catch (_) {}
+    try {
+      await _db.rpc('purge_expired', params: {'cid': _info.id});
+    } catch (_) {}
+  }
 
   Future<void> _loadExtras() async {
     try {
@@ -1428,6 +1461,7 @@ class _ChatScreenState extends State<ChatBody> {
     PresenceService.instance.removeListener(_refresh);
     PresenceService.instance.setTyping(false, shareName: _shareName);
     _stopTyping?.cancel();
+    _expTimer?.cancel();
     _recTimer?.cancel();
     for (final tm in _typers.values) {
       tm.cancel();

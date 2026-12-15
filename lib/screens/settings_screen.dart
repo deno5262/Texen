@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'templates_screen.dart';
+import 'sound_screens.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
@@ -186,7 +187,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 leading: Icon(Icons.music_note_outlined, color: HC.cyan),
                 title: Text(t(context, 'notifSound')),
                 subtitle: Text(t(context, 'notifSoundDesc'), style: TextStyle(color: HC.dim)),
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _SoundPicker())),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NotifSoundScreen())),
+              ),
+              ListTile(
+                leading: Icon(Icons.ring_volume_outlined, color: HC.cyan),
+                title: Text(t(context, 'ringtoneTitle')),
+                subtitle: Text(t(context, 'ringtoneDesc'), style: TextStyle(color: HC.dim)),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RingtoneScreen())),
               ),
               ListTile(
                 leading: Icon(Icons.notifications_outlined, color: HC.cyan),
@@ -299,59 +306,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 24),
             ]),
-    );
-  }
-}
-
-
-class _SoundPicker extends StatefulWidget {
-  const _SoundPicker();
-  @override
-  State<_SoundPicker> createState() => _SoundPickerState();
-}
-
-class _SoundPickerState extends State<_SoundPicker> {
-  String _cur = 'system';
-
-  @override
-  void initState() {
-    super.initState();
-    Fx.getTone().then((v) {
-      if (mounted) setState(() => _cur = v);
-    });
-  }
-
-  String _label(String id) {
-    switch (id) {
-      case 'system':
-        return 'Default (system)';
-      case 'off':
-        return t(context, 'soundOff');
-      default:
-        return id[0].toUpperCase() + id.substring(1);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(backgroundColor: HC.bg, elevation: 0, title: Text(t(context, 'notifSound'))),
-      body: ListView(children: [
-        for (final id in Fx.tones)
-          RadioListTile<String>(
-            activeColor: HC.cyan,
-            value: id,
-            groupValue: _cur,
-            title: Text(_label(id)),
-            secondary: id == 'system' || id == 'off' ? null : Icon(Icons.play_arrow, color: HC.dim),
-            onChanged: (v) async {
-              if (v == null) return;
-              setState(() => _cur = v);
-              await Fx.setTone(v);
-              Fx.playTone(v);
-            },
-          ),
-      ]),
     );
   }
 }
