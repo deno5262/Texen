@@ -473,7 +473,7 @@ class _ChatScreenState extends State<ChatBody> {
     final typing = text.isNotEmpty;
     _typingCh?.sendBroadcastMessage(
         event: 'typing', payload: {'user_id': _me, 'name': _myName, 'typing': typing});
-    PresenceService.instance.setTyping(typing, partnerName: _info.title(_me), shareName: _shareName);
+    PresenceService.instance.setTyping(typing, partnerName: _info.title(_me), convId: _info.id, shareName: _shareName);
     _stopTyping?.cancel();
     if (typing) {
       _stopTyping = Timer(const Duration(seconds: 3), () {
@@ -509,6 +509,7 @@ class _ChatScreenState extends State<ChatBody> {
     final s = other == null ? null : PresenceService.instance.stateOf(other);
     if (s == null) return t(context, 'offline');
     if (s['typing'] == true) {
+      if (s['conv'] == _info.id) return t(context, 'typingDots'); // typing to me
       final name = s['with_name'] as String?;
       return name != null
           ? t(context, 'typingWith').replaceAll('{n}', name)
@@ -828,9 +829,9 @@ class _ChatScreenState extends State<ChatBody> {
             crossAxisSpacing: 8,
             childAspectRatio: 0.85,
             children: [
-              item(Icons.photo_library_outlined, const Color(0xFF4DA3FF), t(ctx, 'attGallery'), () => _sendImage()),
+              item(Icons.photo_library_outlined, const Color(0xFF4DA3FF), t(ctx, 'attGallery'), () => _pickGallery()),
               item(Icons.photo_camera_outlined, const Color(0xFFFF4D6D), t(ctx, 'attCamera'), () => _sendImage(camera: true)),
-              item(Icons.description_outlined, const Color(0xFFA070FF), t(ctx, 'attDoc'), () => _pickAndPreview(FileType.media)),
+              item(Icons.description_outlined, const Color(0xFFA070FF), t(ctx, 'attDoc'), _docMenu),
               item(Icons.folder_outlined, const Color(0xFFFFB020), t(ctx, 'attFile'), () => _pickAndPreview(FileType.any)),
               item(Icons.headphones, const Color(0xFFFF7A00), t(ctx, 'attAudio'), () => _pickAndPreview(FileType.audio)),
               item(Icons.poll_outlined, const Color(0xFF30D158), t(ctx, 'attPoll'), _makePoll),
@@ -868,22 +869,101 @@ class _ChatScreenState extends State<ChatBody> {
     'ppt': 'application/vnd.ms-powerpoint', 'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   };
 
+  /// Gallery: photos AND videos, several at once. Photos open the editor, videos open the trim preview.
+  Future<void> _pickGallery() async {
+    try {
+      final list = await ImagePicker().pickMultipleMedia();
+      for (final x in list) {
+        if (!mounted) return;
+        final ext = fileExt(x.name.isNotEmpty ? x.name : x.path);
+        final isVideo = const {'mp4', 'mkv', 'mov', '3gp', 'webm', 'm4v'}.contains(ext) || (x.mimeType ?? '').startsWith('video');
+        if (isVideo) {
+          await _previewAndSend(File(x.path), x.name.isNotEmpty ? x.name : 'video.mp4');
+        } else {
+          final raw = await x.readAsBytes();
+          if (!mounted) return;
+          final edited = await Navigator.push<Uint8List>(context, MaterialPageRoute(builder: (_) => ImageEditorScreen(bytes: raw)));
+          if (edited == null) continue;
+          final path = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}.jpg';
+          await Media.upload('chat-media', path, edited, 'image/jpeg');
+          await _insert({'kind': 'image', 'body': '📷 Photo', 'media_url': path});
+        }
+      }
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  /// "Document" menu, like WhatsApp: documents, gallery (original quality), scan, audio.
+  void _docMenu() {
+    Widget row(IconData i, String title, String sub, VoidCallback onTap) => ListTile(
+          leading: Icon(i, color: HC.cyan, size: 28),
+          title: Text(title, style: const TextStyle(fontSize: 17)),
+          subtitle: Text(sub, style: TextStyle(color: HC.dim, fontSize: 13)),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+          onTap: () {
+            Navigator.pop(context);
+            onTap();
+          },
+        );
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox(height: 8),
+          row(Icons.dns_outlined, t(ctx, 'docBrowse'), t(ctx, 'docBrowseSub'), () => _pickAndPreview(FileType.any)),
+          row(Icons.photo_library_outlined, t(ctx, 'docGallery'), t(ctx, 'docGallerySub'), _pickOriginals),
+          row(Icons.document_scanner_outlined, t(ctx, 'docScan'), t(ctx, 'docScanSub'), _scanDoc),
+          row(Icons.headphones, t(ctx, 'docAudio'), t(ctx, 'docAudioSub'), () => _pickAndPreview(FileType.audio)),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+  }
+
+  /// Photos / videos untouched, sent as documents (several at once).
+  Future<void> _pickOriginals() async {
+    try {
+      final list = await ImagePicker().pickMultipleMedia();
+      for (final x in list) {
+        if (!mounted) return;
+        await _previewAndSend(File(x.path), x.name.isNotEmpty ? x.name : x.path.split('/').last);
+      }
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  Future<void> _scanDoc() async {
+    try {
+      final x = await ImagePicker().pickImage(source: ImageSource.camera);
+      if (x == null) return;
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      await _previewAndSend(File(x.path), 'Scan_$stamp.jpg');
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  Future<void> _previewAndSend(File file, String name) async {
+    final size = await file.length();
+    if (size > 50 * 1024 * 1024) {
+      _snack(t(context, 'attTooBig'));
+      return;
+    }
+    if (!mounted) return;
+    final res = await Navigator.push<AttachResult>(context, MaterialPageRoute(builder: (_) => AttachPreviewScreen(file: file, name: name)));
+    if (res != null) await _uploadAndSend(res);
+  }
+
   /// Pick → preview (caption, edit / trim) → Send → upload with live % → message.
   Future<void> _pickAndPreview(FileType type) async {
     try {
       final r = await FilePicker.platform.pickFiles(type: type);
       final f = r?.files.single;
       if (f == null || f.path == null) return;
-      final size = await File(f.path!).length();
-      if (size > 50 * 1024 * 1024) {
-        _snack(t(context, 'attTooBig'));
-        return;
-      }
-      if (!mounted) return;
-      final res = await Navigator.push<AttachResult>(
-          context, MaterialPageRoute(builder: (_) => AttachPreviewScreen(file: File(f.path!), name: f.name)));
-      if (res == null) return;
-      await _uploadAndSend(res);
+      await _previewAndSend(File(f.path!), f.name);
     } catch (_) {
       _snack('failed');
     }
@@ -936,42 +1016,9 @@ class _ChatScreenState extends State<ChatBody> {
   }
 
   Future<void> _makePoll() async {
-    final q = TextEditingController();
-    final opts = [TextEditingController(), TextEditingController()];
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          backgroundColor: HC.panel,
-          title: Text(t(ctx, 'attPoll')),
-          content: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              TextField(controller: q, decoration: InputDecoration(hintText: t(ctx, 'pollQ'))),
-              const SizedBox(height: 8),
-              for (var i = 0; i < opts.length; i++)
-                TextField(controller: opts[i], decoration: InputDecoration(hintText: '${t(ctx, 'pollOpt')} ${i + 1}')),
-              if (opts.length < 6)
-                TextButton.icon(
-                  onPressed: () => setD(() => opts.add(TextEditingController())),
-                  icon: const Icon(Icons.add),
-                  label: Text(t(ctx, 'pollAdd')),
-                ),
-            ]),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t(ctx, 'cancel'))),
-            TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t(ctx, 'send'))),
-          ],
-        ),
-      ),
-    );
-    if (ok != true) return;
-    final options = [for (final c in opts) if (c.text.trim().isNotEmpty) c.text.trim()];
-    if (q.text.trim().isEmpty || options.length < 2) {
-      _snack(t(context, 'pollNeed'));
-      return;
-    }
-    await _insert({'kind': 'poll', 'body': '📊 ${q.text.trim()}', 'poll': {'options': options}});
+    final r = await Navigator.push<Map<String, dynamic>>(context, MaterialPageRoute(builder: (_) => const _PollCreateScreen()));
+    if (r == null) return;
+    await _insert({'kind': 'poll', 'body': '📊 ${r['q']}', 'poll': {'options': r['options']}});
   }
 
   Widget _fileTile(Map<String, dynamic> m, Color fg) {
@@ -2628,36 +2675,145 @@ class _PollTileState extends State<_PollTile> {
     final options = List<String>.from(((widget.m['poll'] as Map?)?['options'] as List?) ?? const []);
     final total = _counts.values.fold<int>(0, (a, b) => a + b);
     return ConstrainedBox(
-      constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
+      constraints: const BoxConstraints(minWidth: 230, maxWidth: 290),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        Row(children: [Icon(Icons.poll_outlined, size: 18, color: fg), const SizedBox(width: 6), Flexible(child: Text(q, style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: 16)))]),
-        const SizedBox(height: 8),
+        Row(children: [
+          Icon(Icons.bar_chart_rounded, size: 18, color: fg.withOpacity(0.8)),
+          const SizedBox(width: 6),
+          Text(t(context, 'attPoll').toUpperCase(), style: TextStyle(color: fg.withOpacity(0.7), fontSize: 11, letterSpacing: 1.2, fontWeight: FontWeight.w700)),
+        ]),
+        const SizedBox(height: 6),
+        Text(q, style: TextStyle(color: fg, fontWeight: FontWeight.w800, fontSize: 17, height: 1.2)),
+        const SizedBox(height: 10),
         for (var i = 0; i < options.length; i++)
           GestureDetector(
             onTap: () => _vote(i),
             child: Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              margin: const EdgeInsets.only(bottom: 8),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: fg.withOpacity(_mine == i ? 0.9 : 0.35), width: _mine == i ? 2 : 1),
+                borderRadius: BorderRadius.circular(12),
+                color: fg.withOpacity(0.08),
+                border: Border.all(color: fg.withOpacity(_mine == i ? 0.9 : 0.25), width: _mine == i ? 1.8 : 1),
               ),
-              child: Stack(children: [
-                Positioned.fill(
-                  child: FractionallySizedBox(
-                    alignment: Alignment.centerLeft,
-                    widthFactor: total == 0 ? 0 : (_counts[i] ?? 0) / total,
-                    child: Container(decoration: BoxDecoration(color: fg.withOpacity(0.18), borderRadius: BorderRadius.circular(6))),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(11),
+                child: Stack(children: [
+                  Positioned.fill(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: AnimatedFractionallySizedBox(
+                        duration: const Duration(milliseconds: 350),
+                        curve: Curves.easeOutCubic,
+                        widthFactor: total == 0 ? 0.0 : (_counts[i] ?? 0) / total,
+                        heightFactor: 1,
+                        child: Container(color: fg.withOpacity(0.22)),
+                      ),
+                    ),
                   ),
-                ),
-                Row(children: [
-                  Expanded(child: Text(options[i], style: TextStyle(color: fg))),
-                  Text('${_counts[i] ?? 0}', style: TextStyle(color: fg, fontWeight: FontWeight.w700)),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    child: Row(children: [
+                      Icon(_mine == i ? Icons.check_circle : Icons.radio_button_unchecked, size: 20, color: fg.withOpacity(_mine == i ? 1 : 0.6)),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(options[i], style: TextStyle(color: fg, fontSize: 15))),
+                      const SizedBox(width: 8),
+                      Text(total == 0 ? '0%' : '${(((_counts[i] ?? 0) / total) * 100).round()}%',
+                          style: TextStyle(color: fg, fontWeight: FontWeight.w800, fontSize: 13)),
+                    ]),
+                  ),
                 ]),
-              ]),
+              ),
             ),
           ),
-        Text('$total ${t(context, 'pollVotes')}', style: TextStyle(color: fg.withOpacity(0.7), fontSize: 11)),
+        Text('$total ${t(context, 'pollVotes')}  ·  ${t(context, 'pollTap')}', style: TextStyle(color: fg.withOpacity(0.65), fontSize: 11)),
+      ]),
+    );
+  }
+}
+
+/// Poll creation page.
+class _PollCreateScreen extends StatefulWidget {
+  const _PollCreateScreen();
+  @override
+  State<_PollCreateScreen> createState() => _PollCreateScreenState();
+}
+
+class _PollCreateScreenState extends State<_PollCreateScreen> {
+  final _q = TextEditingController();
+  final List<TextEditingController> _opts = [TextEditingController(), TextEditingController()];
+
+  void _create() {
+    final options = [for (final c in _opts) if (c.text.trim().isNotEmpty) c.text.trim()];
+    if (_q.text.trim().isEmpty || options.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(context, 'pollNeed'))));
+      return;
+    }
+    Navigator.pop(context, {'q': _q.text.trim(), 'options': options});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: HC.bg,
+        elevation: 0,
+        title: Text(t(context, 'pollNew')),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: HC.cyan, foregroundColor: HC.onCyan),
+              onPressed: _create,
+              child: Text(t(context, 'send')),
+            ),
+          ),
+        ],
+      ),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Text(t(context, 'pollQ'), style: TextStyle(color: HC.dim, fontSize: 12, letterSpacing: 1)),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _q,
+          maxLines: 3,
+          minLines: 1,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          decoration: InputDecoration(
+            hintText: t(context, 'pollQHint'),
+            filled: true,
+            fillColor: HC.panel,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+          ),
+        ),
+        const SizedBox(height: 20),
+        Text(t(context, 'pollOpts'), style: TextStyle(color: HC.dim, fontSize: 12, letterSpacing: 1)),
+        const SizedBox(height: 6),
+        for (var i = 0; i < _opts.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(children: [
+              CircleAvatar(radius: 14, backgroundColor: HC.cyan.withOpacity(0.2), child: Text('${i + 1}', style: TextStyle(color: HC.cyan, fontSize: 13))),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _opts[i],
+                  decoration: InputDecoration(
+                    hintText: '${t(context, 'pollOpt')} ${i + 1}',
+                    filled: true,
+                    fillColor: HC.panel,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                  ),
+                ),
+              ),
+              if (_opts.length > 2)
+                IconButton(icon: Icon(Icons.remove_circle_outline, color: HC.red), onPressed: () => setState(() => _opts.removeAt(i))),
+            ]),
+          ),
+        if (_opts.length < 6)
+          TextButton.icon(
+            onPressed: () => setState(() => _opts.add(TextEditingController())),
+            icon: Icon(Icons.add, color: HC.cyan),
+            label: Text(t(context, 'pollAdd'), style: TextStyle(color: HC.cyan)),
+          ),
       ]),
     );
   }

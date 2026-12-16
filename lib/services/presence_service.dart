@@ -14,6 +14,7 @@ class PresenceService extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> _users = {};
   bool _typing = false;
   String? _withName;
+  String? _conv;
 
   Map<String, dynamic>? stateOf(String userId) => _users[userId];
   bool isOnline(String userId) => _users.containsKey(userId);
@@ -44,13 +45,18 @@ class PresenceService extends ChangeNotifier {
   Future<void> _track() async {
     final me = Supabase.instance.client.auth.currentUser;
     if (me == null) return;
-    await _channel?.track({'user_id': me.id, 'typing': _typing, 'with_name': _withName});
+    await _channel?.track({'user_id': me.id, 'typing': _typing, 'with_name': _withName, 'conv': _conv});
   }
 
   /// Call while the local user types in a chat with [partnerName].
-  Future<void> setTyping(bool typing, {String? partnerName, required bool shareName}) async {
+  Future<void> setTyping(bool typing, {String? partnerName, String? convId, required bool shareName}) async {
+    final name = (typing && shareName) ? partnerName : null;
+    final conv = typing ? convId : null;
+    // only tell the server when something changed (not on every keystroke)
+    if (typing == _typing && name == _withName && conv == _conv) return;
     _typing = typing;
-    _withName = (typing && shareName) ? partnerName : null;
+    _withName = name;
+    _conv = conv;
     await _track();
   }
 

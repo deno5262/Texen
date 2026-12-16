@@ -44,8 +44,8 @@ class CallService {
     _show(p);
   }
 
-  /// Tells the caller "this phone got your call" (works from the background push too). Plain HTTP, no channel needed.
-  static Future<void> sendRinging(String callId) async {
+  /// Plain HTTP broadcast (works from a background isolate, no channel needed).
+  static Future<void> _post(String topic, String event, Map<String, dynamic> payload) async {
     try {
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
       final req = await c.postUrl(Uri.parse('${AppConfig.supabaseUrl}/realtime/v1/api/broadcast'));
@@ -54,7 +54,7 @@ class CallService {
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode({
         'messages': [
-          {'topic': 'callack:$callId', 'event': 'ringing', 'payload': {}, 'private': false}
+          {'topic': topic, 'event': event, 'payload': payload, 'private': false}
         ]
       })));
       final r = await req.close().timeout(const Duration(seconds: 8));
@@ -63,10 +63,20 @@ class CallService {
     } catch (_) {}
   }
 
+  /// Tells the caller "this phone got your call" (works from the background push too).
+  static Future<void> sendRinging(String callId) => _post('callack:$callId', 'ringing', {});
+
+  /// Caller or callee left: reliable "end" over HTTP (a channel may already be closing).
+  static Future<void> sendEnd(String callId, String from) => _post('callroom:$callId', 'end', {'from': from});
+
+  /// Declined from the notification (app closed): the caller's screen ends.
+  static Future<void> sendDecline(String callId) => _post('callroom:$callId', 'end', {'from': 'decline'});
+
   /// Called when the user taps the call notification: payload = call|id|from|video|name|avatar|conv|ts
   void handlePayload(String payload) {
     final a = payload.split('|');
     if (a.length < 8 || a[0] != 'call') return;
+    final auto = a.length > 8 && a[8] == 'accept';
     final ts = int.tryParse(a[7]) ?? 0;
     if (DateTime.now().millisecondsSinceEpoch - ts > 45000) return; // too old, caller gave up
     if (!_seen.add(a[1])) return;
@@ -78,6 +88,7 @@ class CallService {
       'name': a[4],
       'avatar': a[5],
       'conv_id': a[6],
+      'auto': auto,
     });
   }
 
@@ -96,6 +107,7 @@ class CallService {
         peerAvatar: av.isEmpty ? null : av,
         video: p['video'] == true,
         isCaller: false,
+        autoAccept: p['auto'] == true,
       ),
     ));
   }

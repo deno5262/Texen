@@ -20,7 +20,7 @@ final _db = Supabase.instance.client;
 class CallScreen extends StatefulWidget {
   final String callId, peerId, peerName;
   final String? peerAvatar, convId;
-  final bool video, isCaller;
+  final bool video, isCaller, autoAccept;
   const CallScreen({
     super.key,
     required this.callId,
@@ -30,6 +30,7 @@ class CallScreen extends StatefulWidget {
     this.convId,
     required this.video,
     required this.isCaller,
+    this.autoAccept = false,
   });
 
   @override
@@ -55,6 +56,7 @@ class _CallScreenState extends State<CallScreen> {
   bool _camOff = false;
   bool _ending = false;
   bool _everConnected = false;
+  String _dbg = '';
   bool _sharing = false; // I am sharing my screen
   bool _remoteVideo = false; // the other side sends video (camera or screen)
   MediaStream? _screen;
@@ -84,6 +86,10 @@ class _CallScreenState extends State<CallScreen> {
       } catch (e) {
         _finish(t(context, 'callFailed'), signal: false);
       }
+    }
+    if (!widget.isCaller && widget.autoAccept) {
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (mounted && _phase == _Phase.ringing) _accept();
     }
     if (mounted) setState(() {});
   }
@@ -191,6 +197,9 @@ class _CallScreenState extends State<CallScreen> {
         };
       }
       if (mounted) setState(() {});
+    };
+    _pc!.onIceConnectionState = (s) {
+      if (mounted) setState(() => _dbg = 'ICE: ${s.name.replaceFirst('RTCIceConnectionState', '')}');
     };
     _pc!.onConnectionState = (s) {
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) _onConnected();
@@ -364,6 +373,13 @@ class _CallScreenState extends State<CallScreen> {
     }
   }
 
+  /// Tells a closed phone to stop ringing (its notification is removed by a push).
+  Future<void> _cancelPush() async {
+    try {
+      await _db.functions.invoke('send-call', body: {'to': widget.peerId, 'call_id': widget.callId, 'cancel': true});
+    } catch (_) {}
+  }
+
   void _decline() => _finish(t(context, 'callEnded'), signal: true);
 
   Future<void> _finish(String note, {required bool signal}) async {
@@ -373,7 +389,11 @@ class _CallScreenState extends State<CallScreen> {
     _tick?.cancel();
     _stopRing();
     PushService.cancelCall(widget.callId);
-    if (signal) _send('end', {});
+    if (signal) {
+      _send('end', {});
+      CallService.sendEnd(widget.callId, _me);
+      if (widget.isCaller) _cancelPush();
+    }
     _writeLog();
     if (mounted) setState(() {
       _phase = _Phase.ended;
@@ -431,6 +451,7 @@ class _CallScreenState extends State<CallScreen> {
     if (widget.isCaller) {
       _ring = await Ringtone.startBack(_peerRinging ? 'ringing' : 'calling');
     } else {
+      PushService.cancelCall(widget.callId); // the screen is up: stop the notification's own sound
       _ring = await Ringtone.start(loop: true, volume: 1.0);
     }
     if (!widget.isCaller) {
@@ -453,6 +474,8 @@ class _CallScreenState extends State<CallScreen> {
     if (!_ending) {
       _ending = true;
       _send('end', {});
+      CallService.sendEnd(widget.callId, _me);
+      if (widget.isCaller) _cancelPush();
       _writeLog();
       PushService.cancelCall(widget.callId);
       _cleanup();
@@ -515,6 +538,7 @@ class _CallScreenState extends State<CallScreen> {
                 Text(widget.peerName, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 8),
                 Text(_status, style: TextStyle(color: HC.cyan, fontSize: 16)),
+                if (_dbg.isNotEmpty) Text(_dbg, style: TextStyle(color: HC.dim, fontSize: 11)),
               ]),
             ),
           if (showVideo)

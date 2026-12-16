@@ -210,6 +210,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (uid == null) return null;
     final s = PresenceService.instance.stateOf(uid);
     if (s == null || s['typing'] != true) return null;
+    if (s['conv'] == c.info.id) return t(context, 'typingDots');
     final name = s['with_name'] as String?;
     return name != null
         ? t(context, 'typingWith').replaceAll('{n}', name)
@@ -562,7 +563,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? <Map<String, dynamic>>[]
         : [
             for (final p in _people)
-              if ((p['display_name'] as String).toLowerCase().contains(q) &&
+              if (_relation(p['id'] as String) == 'friend' &&
+                  (p['display_name'] as String).toLowerCase().contains(q) &&
                   !_chats.any((c) => !c.info.isGroup && c.info.other(_me)?['id'] == p['id']))
                 p
           ];

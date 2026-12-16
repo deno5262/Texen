@@ -51,7 +51,7 @@ Deno.serve(async (req) => {
     if (!u?.user) return new Response("unauthorized", { status: 401, headers: cors });
     const me = u.user.id;
 
-    const { to, call_id, video, conv_id } = await req.json();
+    const { to, call_id, video, conv_id, cancel } = await req.json();
     if (!to || !call_id) return new Response("bad request", { status: 400, headers: cors });
 
     // the two people must share a chat, and the callee must not have blocked the caller
@@ -81,7 +81,7 @@ Deno.serve(async (req) => {
         body: JSON.stringify({
           message: {
             token,
-            data: {
+            data: cancel ? { type: "call_cancel", call_id: String(call_id) } : {
               type: "call",
               call_id: String(call_id),
               from_id: me,

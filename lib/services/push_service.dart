@@ -8,9 +8,11 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config.dart';
+import 'ringtone_service.dart';
 import 'fx.dart';
 import 'lock_service.dart';
 import 'avatar_cache.dart';
@@ -25,16 +27,29 @@ void Function(String conversationId)? _tapHandler;
 
 String _icon = 'ic_stat';
 
+/// "Decline" pressed on the call notification while the app is closed.
+@pragma('vm:entry-point')
+void callActionBackground(NotificationResponse r) {
+  final p = r.payload ?? '';
+  if (p.startsWith('call|') && r.actionId == 'decline') {
+    final a = p.split('|');
+    if (a.length > 1) CallService.sendDecline(a[1]);
+  }
+}
+
 Future<void> _initLocal() async {
   void onTap(NotificationResponse r) {
-    final p = r.payload;
-    if (p != null && p.isNotEmpty) _tapHandler?.call(p);
+    var p = r.payload;
+    if (p == null || p.isEmpty) return;
+    if (p.startsWith('call|') && r.actionId == 'accept') p = '$p|accept';
+    _tapHandler?.call(p);
   }
 
   try {
     await _local.initialize(
       const InitializationSettings(android: AndroidInitializationSettings('ic_stat')),
       onDidReceiveNotificationResponse: onTap,
+      onDidReceiveBackgroundNotificationResponse: callActionBackground,
     );
   } catch (_) {
     // the small icon was not found in this build: fall back to the app launcher icon
@@ -42,6 +57,7 @@ Future<void> _initLocal() async {
     await _local.initialize(
       const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
       onDidReceiveNotificationResponse: onTap,
+      onDidReceiveBackgroundNotificationResponse: callActionBackground,
     );
   }
   await _local
@@ -96,13 +112,30 @@ Future<void> _showCall(Map<String, dynamic> d) async {
   final payload = [
     'call', id, d['from_id'] ?? '', video ? '1' : '0', name, d['avatar'] ?? '', d['conv_id'] ?? '', '$ts'
   ].join('|');
+  // the chosen built-in ringtone becomes the notification sound (a channel's sound cannot change later, so one channel per tone)
+  var rid = await Ringtone.getId();
+  if (!Ringtone.builtin.containsKey(rid)) rid = 'ring';
+  final rawName = rid == 'ring' ? 'call_ring' : 'call_$rid';
+  final chan = 'textgen_call_$rid';
+  await _local
+      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      ?.createNotificationChannel(AndroidNotificationChannel(
+        chan,
+        'Calls',
+        description: 'Incoming calls',
+        importance: Importance.max,
+        playSound: true,
+        sound: RawResourceAndroidNotificationSound(rawName),
+        enableVibration: true,
+        vibrationPattern: Int64List.fromList(<int>[0, 800, 600, 800, 600, 800]),
+      ));
   await _local.show(
     id.hashCode & 0x7fffffff,
     name,
     video ? 'Incoming video call' : 'Incoming voice call',
     NotificationDetails(
       android: AndroidNotificationDetails(
-        'textgen_calls',
+        chan,
         'Calls',
         channelDescription: 'Incoming calls',
         importance: Importance.max,
@@ -111,11 +144,17 @@ Future<void> _showCall(Map<String, dynamic> d) async {
         category: AndroidNotificationCategory.call,
         fullScreenIntent: true,
         ongoing: true,
-        autoCancel: true,
+        autoCancel: false,
         timeoutAfter: 45000,
         visibility: NotificationVisibility.public,
         color: const Color(0xFF4DD0FF),
+        playSound: true,
+        sound: RawResourceAndroidNotificationSound(rawName),
         additionalFlags: Int32List.fromList(<int>[4]), // keep ringing until answered
+        actions: <AndroidNotificationAction>[
+          const AndroidNotificationAction('decline', 'Decline', cancelNotification: true, showsUserInterface: false),
+          const AndroidNotificationAction('accept', 'Answer', cancelNotification: true, showsUserInterface: true),
+        ],
       ),
     ),
     payload: payload,
@@ -124,6 +163,13 @@ Future<void> _showCall(Map<String, dynamic> d) async {
 }
 
 Future<Map<String, String>?> _showFromData(Map<String, dynamic> d) async {
+  if (d['type'] == 'call_cancel') {
+    try {
+      await _local.cancel(((d['call_id'] as String?) ?? '').hashCode & 0x7fffffff);
+    } catch (_) {}
+    await BubbleService.hide();
+    return null;
+  }
   if (d['type'] == 'call') {
     await _showCall(d);
     return null;
@@ -307,6 +353,14 @@ class PushService {
         await _local
             .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
             ?.requestNotificationsPermission();
+        final sp = await SharedPreferences.getInstance();
+        if (sp.getBool('fsi_asked') != true) {
+          await sp.setBool('fsi_asked', true);
+          // Android 14+: lets an incoming call open over the lock screen
+          await _local
+              .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+              ?.requestFullScreenIntentPermission();
+        }
       } catch (e) {
         lastError = 'permission(local): $e';
       }
@@ -343,7 +397,8 @@ class PushService {
     if (!_localOk) return;
     try {
       final launch = await _local.getNotificationAppLaunchDetails();
-      final id = launch?.notificationResponse?.payload;
+      var id = launch?.notificationResponse?.payload;
+      if (id != null && id.startsWith('call|') && launch?.notificationResponse?.actionId == 'accept') id = '$id|accept';
       if (launch?.didNotificationLaunchApp == true && id != null && id.isNotEmpty) {
         Future.delayed(const Duration(milliseconds: 800), () => onOpen(id));
       }
