@@ -100,10 +100,10 @@ class Ringtone {
   }
 
   /// Starts the chosen ringtone on its own player. Loops by default. Call stop() on the result.
-  static Future<AudioPlayer?> start({bool loop = true, double volume = 1.0, String? forceId}) async {
+  static Future<AudioPlayer?> start({bool loop = true, double volume = 1.0, String? forceId, String? asset}) async {
     try {
       final id = forceId ?? await getId();
-      final src = await _source(id, await customPath());
+      final Source? src = asset != null ? AssetSource('sounds/$asset') : await _source(id, await customPath());
       if (src == null) return null;
       final p = AudioPlayer();
       await p.setAudioContext(AudioContext(
@@ -124,6 +124,9 @@ class Ringtone {
       return null;
     }
   }
+
+  /// Caller-side tones: 'calling' (other phone not reached yet) and 'ringing' (other phone is ringing).
+  static Future<AudioPlayer?> startBack(String name) => start(loop: true, volume: 0.6, asset: '$name.wav');
 
   static Future<void> stop(AudioPlayer? p) async {
     if (p == null) return;

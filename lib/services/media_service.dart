@@ -15,6 +15,15 @@ class Media {
     return url;
   }
 
+  static Future<String> signedIn(String bucket, String path) async {
+    final key = '$bucket/$path';
+    final hit = _cache[key];
+    if (hit != null) return hit;
+    final url = await _db.storage.from(bucket).createSignedUrl(path, 3600);
+    _cache[key] = url;
+    return url;
+  }
+
   static Future<void> upload(String bucket, String path, Uint8List bytes, String contentType,
       {bool upsert = false}) async {
     await _db.storage

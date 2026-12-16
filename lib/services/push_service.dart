@@ -1,3 +1,4 @@
+import 'call_service.dart';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show Color;
@@ -91,6 +92,7 @@ Future<void> _showCall(Map<String, dynamic> d) async {
   final id = (d['call_id'] as String?) ?? '';
   final name = (d['name'] as String?) ?? 'TextGen';
   final video = d['video'] == '1';
+  CallService.sendRinging(id); // the caller sees "Ringing…" even though this app is closed
   final payload = [
     'call', id, d['from_id'] ?? '', video ? '1' : '0', name, d['avatar'] ?? '', d['conv_id'] ?? '', '$ts'
   ].join('|');

@@ -42,6 +42,8 @@ class _CallScreenState extends State<CallScreen> {
   _Phase _phase = _Phase.ringing;
   String _note = '';
   RealtimeChannel? _room;
+  RealtimeChannel? _ackCh;
+  bool _peerRinging = false; // caller side: the other phone confirmed it is ringing
   RTCPeerConnection? _pc;
   MediaStream? _local;
   final _localR = RTCVideoRenderer();
@@ -88,6 +90,18 @@ class _CallScreenState extends State<CallScreen> {
 
   // ---------------- signalling ----------------
   void _joinRoom() {
+    if (widget.isCaller) {
+      // "Calling…" until the other phone says it is ringing (it can be asleep or have the app closed; only data must be on)
+      _ackCh = _db.channel('callack:${widget.callId}')
+        ..onBroadcast(event: 'ringing', callback: (_) {
+          if (_phase != _Phase.ringing || _peerRinging) return;
+          _peerRinging = true;
+          _stopRing();
+          _startRing();
+          if (mounted) setState(() {});
+        })
+        ..subscribe();
+    }
     final ch = _db.channel('callroom:${widget.callId}');
     _room = ch;
     ch
@@ -406,12 +420,19 @@ class _CallScreenState extends State<CallScreen> {
     final r = _room;
     _room = null;
     if (r != null) _db.removeChannel(r);
+    final a = _ackCh;
+    _ackCh = null;
+    if (a != null) _db.removeChannel(a);
   }
 
   // ---------------- ring ----------------
   Future<void> _startRing() async {
     // incoming: the chosen ringtone, loud, looping. outgoing: the same tone, quieter (ringback)
-    _ring = await Ringtone.start(loop: true, volume: widget.isCaller ? 0.4 : 1.0);
+    if (widget.isCaller) {
+      _ring = await Ringtone.startBack(_peerRinging ? 'ringing' : 'calling');
+    } else {
+      _ring = await Ringtone.start(loop: true, volume: 1.0);
+    }
     if (!widget.isCaller) {
       _vib = Timer.periodic(const Duration(milliseconds: 1500), (_) => HapticFeedback.heavyImpact());
     }
@@ -447,7 +468,7 @@ class _CallScreenState extends State<CallScreen> {
     switch (_phase) {
       case _Phase.ringing:
         return widget.isCaller
-            ? t(context, 'ringing')
+            ? (_peerRinging ? t(context, 'ringing') : t(context, 'calling'))
             : (widget.video ? t(context, 'incomingVideo') : t(context, 'incomingVoice'));
       case _Phase.connecting:
         return t(context, 'connecting');

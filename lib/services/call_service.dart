@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../config.dart';
 import '../models.dart';
 import '../screens/call_screen.dart';
 
@@ -37,7 +40,27 @@ class CallService {
   void _onInvite(Map<String, dynamic> p) {
     final id = p['call_id'] as String?;
     if (id == null || !_seen.add(id)) return;
+    sendRinging(id);
     _show(p);
+  }
+
+  /// Tells the caller "this phone got your call" (works from the background push too). Plain HTTP, no channel needed.
+  static Future<void> sendRinging(String callId) async {
+    try {
+      final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+      final req = await c.postUrl(Uri.parse('${AppConfig.supabaseUrl}/realtime/v1/api/broadcast'));
+      req.headers.set('apikey', AppConfig.supabaseAnonKey);
+      req.headers.set('Authorization', 'Bearer ${AppConfig.supabaseAnonKey}');
+      req.headers.contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode({
+        'messages': [
+          {'topic': 'callack:$callId', 'event': 'ringing', 'payload': {}, 'private': false}
+        ]
+      })));
+      final r = await req.close().timeout(const Duration(seconds: 8));
+      await r.drain();
+      c.close();
+    } catch (_) {}
   }
 
   /// Called when the user taps the call notification: payload = call|id|from|video|name|avatar|conv|ts
@@ -47,6 +70,7 @@ class CallService {
     final ts = int.tryParse(a[7]) ?? 0;
     if (DateTime.now().millisecondsSinceEpoch - ts > 45000) return; // too old, caller gave up
     if (!_seen.add(a[1])) return;
+    sendRinging(a[1]);
     _show({
       'call_id': a[1],
       'from_id': a[2],

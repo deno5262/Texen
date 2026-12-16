@@ -1,11 +1,15 @@
 import 'dart:math' as math;
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:android_intent_plus/android_intent.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import 'image_editor_screen.dart';
 import 'package:intl/intl.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -790,17 +794,154 @@ class _ChatScreenState extends State<ChatBody> {
     );
   }
 
-  Future<void> _sendImage() async {
+  /// Attach menu: edited photo, camera, photo/video as an original (document), any file.
+  void _attach() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: Icon(Icons.image_outlined, color: HC.cyan),
+            title: Text(t(ctx, 'attPhoto')),
+            subtitle: Text(t(ctx, 'attPhotoSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendImage();
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.photo_camera_outlined, color: HC.cyan),
+            title: Text(t(ctx, 'attCamera')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendImage(camera: true);
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.description_outlined, color: HC.cyan),
+            title: Text(t(ctx, 'attOriginal')),
+            subtitle: Text(t(ctx, 'attOriginalSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendFile(type: FileType.media);
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.insert_drive_file_outlined, color: HC.cyan),
+            title: Text(t(ctx, 'attFile')),
+            subtitle: Text(t(ctx, 'attFileSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendFile();
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _sendImage({bool camera = false}) async {
     try {
-      final x = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1600, imageQuality: 80);
+      // the original picture, not shrunk: the editor works on full quality
+      final x = await ImagePicker().pickImage(source: camera ? ImageSource.camera : ImageSource.gallery);
       if (x == null) return;
-      final bytes = await x.readAsBytes();
+      final raw = await x.readAsBytes();
+      if (!mounted) return;
+      final edited = await Navigator.push<Uint8List>(context, MaterialPageRoute(builder: (_) => ImageEditorScreen(bytes: raw)));
+      if (edited == null) return;
       final path = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}.jpg';
-      await Media.upload('chat-media', path, bytes, x.mimeType ?? 'image/jpeg');
+      await Media.upload('chat-media', path, edited, 'image/jpeg');
       await _insert({'kind': 'image', 'body': '📷 Photo', 'media_url': path});
     } catch (_) {
       _snack('failed');
     }
+  }
+
+  static const _mimes = {
+    'pdf': 'application/pdf', 'zip': 'application/zip', 'apk': 'application/vnd.android.package-archive',
+    'mp4': 'video/mp4', 'mkv': 'video/x-matroska', 'mov': 'video/quicktime', '3gp': 'video/3gpp', 'webm': 'video/webm',
+    'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'webp': 'image/webp', 'gif': 'image/gif',
+    'mp3': 'audio/mpeg', 'm4a': 'audio/mp4', 'txt': 'text/plain', 'doc': 'application/msword',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xls': 'application/vnd.ms-excel', 'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'ppt': 'application/vnd.ms-powerpoint', 'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  };
+
+  /// Sends any file untouched (photos and videos too, so nothing is compressed). Up to 50 MB.
+  Future<void> _sendFile({FileType type = FileType.any}) async {
+    try {
+      final r = await FilePicker.platform.pickFiles(type: type);
+      final f = r?.files.single;
+      if (f == null || f.path == null) return;
+      final file = File(f.path!);
+      final size = await file.length();
+      if (size > 50 * 1024 * 1024) {
+        _snack(t(context, 'attTooBig'));
+        return;
+      }
+      _snack(t(context, 'attSending'));
+      final name = f.name;
+      final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+      final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+      final path = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}_$safe';
+      await Media.upload('chat-files', path, await file.readAsBytes(), _mimes[ext] ?? 'application/octet-stream');
+      await _insert({'kind': 'file', 'body': '📎 $name', 'media_url': path, 'file_size': size});
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  String _sizeText(int? b) {
+    if (b == null) return '';
+    if (b < 1024) return '$b B';
+    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(0)} KB';
+    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+  }
+
+  Widget _fileTile(Map<String, dynamic> m, Color fg) {
+    final name = ((m['body'] as String?) ?? '').replaceFirst('📎 ', '');
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    final icon = const {'mp4', 'mkv', 'mov', '3gp', 'webm'}.contains(ext)
+        ? Icons.videocam_outlined
+        : const {'jpg', 'jpeg', 'png', 'webp', 'gif'}.contains(ext)
+            ? Icons.image_outlined
+            : const {'zip', 'rar', '7z'}.contains(ext)
+                ? Icons.folder_zip_outlined
+                : ext == 'apk'
+                    ? Icons.android
+                    : ext == 'pdf'
+                        ? Icons.picture_as_pdf_outlined
+                        : Icons.insert_drive_file_outlined;
+    return GestureDetector(
+      onTap: () async {
+        try {
+          final url = await Media.signedIn('chat-files', m['media_url'] as String);
+          await AndroidIntent(action: 'action_view', data: url).launch();
+        } catch (_) {
+          _snack('failed');
+        }
+      },
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 180, maxWidth: 240),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(color: fg.withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
+            child: Icon(icon, color: fg),
+          ),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontWeight: FontWeight.w600)),
+              Text('${_sizeText(m['file_size'] as int?)}  ·  ${t(context, 'attTapOpen')}',
+                  style: TextStyle(color: fg.withOpacity(0.7), fontSize: 11)),
+            ]),
+          ),
+        ]),
+      ),
+    );
   }
 
   // ---------- voice ----------
@@ -1777,6 +1918,8 @@ class _ChatScreenState extends State<ChatBody> {
       content = Text(t(context, 'removed'), style: TextStyle(color: HC.dim, fontStyle: FontStyle.italic));
     } else if (m['kind'] == 'image') {
       content = preview ? Icon(Icons.image, color: HC.dim, size: 48) : _SignedImage(path: m['media_url'] as String);
+    } else if (m['kind'] == 'file') {
+      content = _fileTile(m, fg);
     } else if (m['kind'] == 'voice') {
       content = _voiceTile(m, fg);
     } else {
@@ -2098,7 +2241,7 @@ class _ChatScreenState extends State<ChatBody> {
           hasText
               ? const SizedBox.shrink(key: ValueKey('lead_empty'))
               : Row(key: const ValueKey('lead_btns'), mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(icon: Icon(Icons.image_outlined, color: HC.cyan), onPressed: _sendImage),
+                  IconButton(icon: Icon(Icons.image_outlined, color: HC.cyan), onPressed: _attach),
                   IconButton(icon: Icon(Icons.mic_none, color: HC.cyan), onPressed: _startRecording),
                   IconButton(icon: Icon(Icons.emoji_emotions_outlined, color: HC.cyan), onPressed: _emojiTray),
                 ]),
