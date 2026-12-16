@@ -10,6 +10,8 @@ import 'package:android_intent_plus/android_intent.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'image_editor_screen.dart';
+import 'attach_preview_screen.dart';
+import 'file_viewer_screen.dart';
 import 'package:intl/intl.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -794,49 +796,47 @@ class _ChatScreenState extends State<ChatBody> {
     );
   }
 
-  /// Attach menu: edited photo, camera, photo/video as an original (document), any file.
+  /// Attach menu, like WhatsApp: a grid of choices.
   void _attach() {
+    Widget item(IconData i, Color c, String label, VoidCallback onTap) => InkWell(
+          onTap: () {
+            Navigator.pop(context);
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(14),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: c.withOpacity(0.15), border: Border.all(color: c.withOpacity(0.5))),
+              child: Icon(i, color: c),
+            ),
+            const SizedBox(height: 6),
+            Text(label, textAlign: TextAlign.center, maxLines: 2, style: const TextStyle(fontSize: 12)),
+          ]),
+        );
     showModalBottomSheet(
       context: context,
       backgroundColor: HC.panel,
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: Icon(Icons.image_outlined, color: HC.cyan),
-            title: Text(t(ctx, 'attPhoto')),
-            subtitle: Text(t(ctx, 'attPhotoSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
-            onTap: () {
-              Navigator.pop(ctx);
-              _sendImage();
-            },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
+          child: GridView.count(
+            shrinkWrap: true,
+            crossAxisCount: 4,
+            mainAxisSpacing: 16,
+            crossAxisSpacing: 8,
+            childAspectRatio: 0.85,
+            children: [
+              item(Icons.photo_library_outlined, const Color(0xFF4DA3FF), t(ctx, 'attGallery'), () => _sendImage()),
+              item(Icons.photo_camera_outlined, const Color(0xFFFF4D6D), t(ctx, 'attCamera'), () => _sendImage(camera: true)),
+              item(Icons.description_outlined, const Color(0xFFA070FF), t(ctx, 'attDoc'), () => _pickAndPreview(FileType.media)),
+              item(Icons.folder_outlined, const Color(0xFFFFB020), t(ctx, 'attFile'), () => _pickAndPreview(FileType.any)),
+              item(Icons.headphones, const Color(0xFFFF7A00), t(ctx, 'attAudio'), () => _pickAndPreview(FileType.audio)),
+              item(Icons.poll_outlined, const Color(0xFF30D158), t(ctx, 'attPoll'), _makePoll),
+            ],
           ),
-          ListTile(
-            leading: Icon(Icons.photo_camera_outlined, color: HC.cyan),
-            title: Text(t(ctx, 'attCamera')),
-            onTap: () {
-              Navigator.pop(ctx);
-              _sendImage(camera: true);
-            },
-          ),
-          ListTile(
-            leading: Icon(Icons.description_outlined, color: HC.cyan),
-            title: Text(t(ctx, 'attOriginal')),
-            subtitle: Text(t(ctx, 'attOriginalSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
-            onTap: () {
-              Navigator.pop(ctx);
-              _sendFile(type: FileType.media);
-            },
-          ),
-          ListTile(
-            leading: Icon(Icons.insert_drive_file_outlined, color: HC.cyan),
-            title: Text(t(ctx, 'attFile')),
-            subtitle: Text(t(ctx, 'attFileSub'), style: TextStyle(color: HC.dim, fontSize: 12)),
-            onTap: () {
-              Navigator.pop(ctx);
-              _sendFile();
-            },
-          ),
-        ]),
+        ),
       ),
     );
   }
@@ -868,40 +868,117 @@ class _ChatScreenState extends State<ChatBody> {
     'ppt': 'application/vnd.ms-powerpoint', 'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   };
 
-  /// Sends any file untouched (photos and videos too, so nothing is compressed). Up to 50 MB.
-  Future<void> _sendFile({FileType type = FileType.any}) async {
+  /// Pick → preview (caption, edit / trim) → Send → upload with live % → message.
+  Future<void> _pickAndPreview(FileType type) async {
     try {
       final r = await FilePicker.platform.pickFiles(type: type);
       final f = r?.files.single;
       if (f == null || f.path == null) return;
-      final file = File(f.path!);
-      final size = await file.length();
+      final size = await File(f.path!).length();
       if (size > 50 * 1024 * 1024) {
         _snack(t(context, 'attTooBig'));
         return;
       }
-      _snack(t(context, 'attSending'));
-      final name = f.name;
-      final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
-      final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-      final path = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}_$safe';
-      await Media.upload('chat-files', path, await file.readAsBytes(), _mimes[ext] ?? 'application/octet-stream');
-      await _insert({'kind': 'file', 'body': '📎 $name', 'media_url': path, 'file_size': size});
+      if (!mounted) return;
+      final res = await Navigator.push<AttachResult>(
+          context, MaterialPageRoute(builder: (_) => AttachPreviewScreen(file: File(f.path!), name: f.name)));
+      if (res == null) return;
+      await _uploadAndSend(res);
     } catch (_) {
       _snack('failed');
     }
   }
 
-  String _sizeText(int? b) {
-    if (b == null) return '';
-    if (b < 1024) return '$b B';
-    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(0)} KB';
-    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+  Future<void> _uploadAndSend(AttachResult r) async {
+    final size = await r.file.length();
+    final ext = fileExt(r.name);
+    final safe = r.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final path = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}_$safe';
+    final tmpId = 'up_${DateTime.now().microsecondsSinceEpoch}';
+    final cancel = UploadCancel();
+    if (mounted) {
+      setState(() => _messages.insert(0, {
+            'id': tmpId,
+            'conversation_id': _info.id,
+            'sender_id': _me,
+            'kind': 'file',
+            'body': '📎 ${r.name}',
+            'file_size': size,
+            'caption': r.caption.isEmpty ? null : r.caption,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+            '_pending': true,
+            '_uploading': true,
+            '_progress': 0.0,
+            '_cancel': cancel,
+          }));
+    }
+    bool ok = false;
+    try {
+      ok = await Media.uploadFile('chat-files', path, r.file, _mimes[ext] ?? 'application/octet-stream', cancel: cancel,
+          onProgress: (p) {
+        final i = _messages.indexWhere((m) => m['id'] == tmpId);
+        if (i >= 0 && mounted) setState(() => _messages[i]['_progress'] = p);
+      });
+    } catch (_) {
+      ok = false;
+      _snack('failed');
+    }
+    if (mounted) setState(() => _messages.removeWhere((m) => m['id'] == tmpId));
+    if (ok) {
+      await _insert({
+        'kind': 'file',
+        'body': '📎 ${r.name}',
+        'media_url': path,
+        'file_size': size,
+        if (r.caption.isNotEmpty) 'caption': r.caption,
+      });
+    }
+  }
+
+  Future<void> _makePoll() async {
+    final q = TextEditingController();
+    final opts = [TextEditingController(), TextEditingController()];
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          backgroundColor: HC.panel,
+          title: Text(t(ctx, 'attPoll')),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(controller: q, decoration: InputDecoration(hintText: t(ctx, 'pollQ'))),
+              const SizedBox(height: 8),
+              for (var i = 0; i < opts.length; i++)
+                TextField(controller: opts[i], decoration: InputDecoration(hintText: '${t(ctx, 'pollOpt')} ${i + 1}')),
+              if (opts.length < 6)
+                TextButton.icon(
+                  onPressed: () => setD(() => opts.add(TextEditingController())),
+                  icon: const Icon(Icons.add),
+                  label: Text(t(ctx, 'pollAdd')),
+                ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t(ctx, 'cancel'))),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t(ctx, 'send'))),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final options = [for (final c in opts) if (c.text.trim().isNotEmpty) c.text.trim()];
+    if (q.text.trim().isEmpty || options.length < 2) {
+      _snack(t(context, 'pollNeed'));
+      return;
+    }
+    await _insert({'kind': 'poll', 'body': '📊 ${q.text.trim()}', 'poll': {'options': options}});
   }
 
   Widget _fileTile(Map<String, dynamic> m, Color fg) {
     final name = ((m['body'] as String?) ?? '').replaceFirst('📎 ', '');
-    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    final ext = fileExt(name);
+    final uploading = m['_uploading'] == true;
+    final prog = (m['_progress'] as double?) ?? 0.0;
     final icon = const {'mp4', 'mkv', 'mov', '3gp', 'webm'}.contains(ext)
         ? Icons.videocam_outlined
         : const {'jpg', 'jpeg', 'png', 'webp', 'gif'}.contains(ext)
@@ -913,36 +990,53 @@ class _ChatScreenState extends State<ChatBody> {
                     : ext == 'pdf'
                         ? Icons.picture_as_pdf_outlined
                         : Icons.insert_drive_file_outlined;
+    final cap = m['caption'] as String?;
     return GestureDetector(
-      onTap: () async {
-        try {
-          final url = await Media.signedIn('chat-files', m['media_url'] as String);
-          await AndroidIntent(action: 'action_view', data: url).launch();
-        } catch (_) {
-          _snack('failed');
-        }
-      },
+      onTap: uploading
+          ? null
+          : () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => FileViewerScreen(path: m['media_url'] as String, name: name, size: m['file_size'] as int?))),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 180, maxWidth: 240),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(color: fg.withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
-            child: Icon(icon, color: fg),
-          ),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontWeight: FontWeight.w600)),
-              Text('${_sizeText(m['file_size'] as int?)}  ·  ${t(context, 'attTapOpen')}',
-                  style: TextStyle(color: fg.withOpacity(0.7), fontSize: 11)),
-            ]),
-          ),
+        constraints: const BoxConstraints(minWidth: 190, maxWidth: 250),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(color: fg.withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
+              child: Icon(icon, color: fg),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontWeight: FontWeight.w600)),
+                Text(
+                    uploading
+                        ? '${(prog * 100).round()}% · ${fmtSize(m['file_size'] as int?)}'
+                        : '${fmtSize(m['file_size'] as int?)}  ·  ${t(context, 'attTapOpen')}',
+                    style: TextStyle(color: fg.withOpacity(0.7), fontSize: 11)),
+              ]),
+            ),
+            if (uploading) ...[
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => (m['_cancel'] as UploadCancel?)?.cancel(),
+                child: Stack(alignment: Alignment.center, children: [
+                  SizedBox(width: 34, height: 34, child: CircularProgressIndicator(value: prog == 0 ? null : prog, strokeWidth: 3, color: fg)),
+                  Icon(Icons.close, size: 16, color: fg),
+                ]),
+              ),
+            ],
+          ]),
+          if (cap != null && cap.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 6), child: Text(cap, style: TextStyle(color: fg, fontSize: 15))),
         ]),
       ),
     );
   }
+
 
   // ---------- voice ----------
   Future<void> _startRecording() async {
@@ -1920,6 +2014,8 @@ class _ChatScreenState extends State<ChatBody> {
       content = preview ? Icon(Icons.image, color: HC.dim, size: 48) : _SignedImage(path: m['media_url'] as String);
     } else if (m['kind'] == 'file') {
       content = _fileTile(m, fg);
+    } else if (m['kind'] == 'poll') {
+      content = _PollTile(m: m, fg: fg, me: _me);
     } else if (m['kind'] == 'voice') {
       content = _voiceTile(m, fg);
     } else {
@@ -2459,4 +2555,110 @@ class _WavePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_WavePainter o) => o.progress != progress || o.bars != bars || o.color != color;
+}
+
+
+/// A poll message: tap an option to vote (one vote per person, can be changed). Shows live counts.
+class _PollTile extends StatefulWidget {
+  final Map<String, dynamic> m;
+  final Color fg;
+  final String me;
+  const _PollTile({required this.m, required this.fg, required this.me});
+  @override
+  State<_PollTile> createState() => _PollTileState();
+}
+
+class _PollTileState extends State<_PollTile> {
+  final _db = Supabase.instance.client;
+  Map<int, int> _counts = {};
+  int? _mine;
+  Timer? _t;
+
+  String get _id => widget.m['id'] as String;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _t = Timer.periodic(const Duration(seconds: 8), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (widget.m['_pending'] == true) return;
+    try {
+      final rows = await _db.from('poll_votes').select('option,user_id').eq('message_id', _id);
+      final c = <int, int>{};
+      int? mine;
+      for (final r in rows) {
+        final o = r['option'] as int;
+        c[o] = (c[o] ?? 0) + 1;
+        if (r['user_id'] == widget.me) mine = o;
+      }
+      if (mounted) setState(() {
+        _counts = c;
+        _mine = mine;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _vote(int i) async {
+    if (widget.m['_pending'] == true) return;
+    setState(() {
+      if (_mine != null) _counts[_mine!] = (_counts[_mine!] ?? 1) - 1;
+      _counts[i] = (_counts[i] ?? 0) + 1;
+      _mine = i;
+    });
+    try {
+      await _db.from('poll_votes').upsert({'message_id': _id, 'option': i}, onConflict: 'message_id,user_id');
+    } catch (_) {
+      _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.fg;
+    final q = ((widget.m['body'] as String?) ?? '').replaceFirst('📊 ', '');
+    final options = List<String>.from(((widget.m['poll'] as Map?)?['options'] as List?) ?? const []);
+    final total = _counts.values.fold<int>(0, (a, b) => a + b);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [Icon(Icons.poll_outlined, size: 18, color: fg), const SizedBox(width: 6), Flexible(child: Text(q, style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: 16)))]),
+        const SizedBox(height: 8),
+        for (var i = 0; i < options.length; i++)
+          GestureDetector(
+            onTap: () => _vote(i),
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: fg.withOpacity(_mine == i ? 0.9 : 0.35), width: _mine == i ? 2 : 1),
+              ),
+              child: Stack(children: [
+                Positioned.fill(
+                  child: FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: total == 0 ? 0 : (_counts[i] ?? 0) / total,
+                    child: Container(decoration: BoxDecoration(color: fg.withOpacity(0.18), borderRadius: BorderRadius.circular(6))),
+                  ),
+                ),
+                Row(children: [
+                  Expanded(child: Text(options[i], style: TextStyle(color: fg))),
+                  Text('${_counts[i] ?? 0}', style: TextStyle(color: fg, fontWeight: FontWeight.w700)),
+                ]),
+              ]),
+            ),
+          ),
+        Text('$total ${t(context, 'pollVotes')}', style: TextStyle(color: fg.withOpacity(0.7), fontSize: 11)),
+      ]),
+    );
+  }
 }

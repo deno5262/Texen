@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -20,8 +21,28 @@ class _Item {
   Color color;
   Offset pos; // centre, 0..1
   double size; // fraction of image width
+  String? font;
+  bool bold = true;
+  bool bg = false; // dark rounded box behind the text
   _Item(this.text, this.color, this.pos, this.size);
 }
+
+const _fonts = <String, String?>{
+  'Sans': null,
+  'Serif': 'serif',
+  'Mono': 'monospace',
+  'Script': 'cursive',
+  'Casual': 'casual',
+  'Narrow': 'sans-serif-condensed',
+};
+
+TextStyle _itemStyle(_Item it, double w) => TextStyle(
+      color: it.color,
+      fontSize: it.size * w,
+      fontFamily: it.font,
+      fontWeight: it.bold ? FontWeight.w700 : FontWeight.w400,
+      shadows: it.bg ? null : const [Shadow(color: Color(0x99000000), blurRadius: 6)],
+    );
 
 enum _Mode { draw, text, crop }
 
@@ -49,6 +70,7 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
   Rect _crop = const Rect.fromLTRB(0, 0, 1, 1);
   bool _busy = false;
   _Stroke? _live;
+  _Item? _sel;
 
   @override
   void initState() {
@@ -93,18 +115,18 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
     }
     for (final it in _items) {
       final tp = TextPainter(
-        text: TextSpan(
-          text: it.text,
-          style: TextStyle(
-            color: it.color,
-            fontSize: it.size * w,
-            fontWeight: FontWeight.w700,
-            shadows: const [Shadow(color: Color(0x99000000), blurRadius: 6)],
-          ),
-        ),
+        text: TextSpan(text: it.text, style: _itemStyle(it, w)),
         textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
       )..layout(maxWidth: w * 0.95);
-      tp.paint(c, Offset(it.pos.dx * w - tp.width / 2, it.pos.dy * h - tp.height / 2));
+      final off = Offset(it.pos.dx * w - tp.width / 2, it.pos.dy * h - tp.height / 2);
+      if (it.bg) {
+        final pad = it.size * w * 0.25;
+        c.drawRRect(
+            RRect.fromRectAndRadius(Rect.fromLTWH(off.dx - pad, off.dy - pad / 2, tp.width + pad * 2, tp.height + pad), Radius.circular(pad)),
+            Paint()..color = const Color(0xB3000000));
+      }
+      tp.paint(c, off);
     }
     return rec.endRecording().toImage(w.round(), h.round());
   }
@@ -124,6 +146,27 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
       _items.clear();
       _crop = const Rect.fromLTRB(0, 0, 1, 1);
       _mode = _Mode.draw;
+      _busy = false;
+    });
+  }
+
+  Future<void> _rotate() async {
+    if (_base == null) return;
+    setState(() => _busy = true);
+    final full = await _compose(maxSide: 6000);
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec);
+    c.translate(full.height.toDouble(), 0);
+    c.rotate(math.pi / 2);
+    c.drawImage(full, Offset.zero, Paint()..filterQuality = FilterQuality.high);
+    final out = await rec.endRecording().toImage(full.height, full.width);
+    if (!mounted) return;
+    setState(() {
+      _base = out;
+      _strokes.clear();
+      _items.clear();
+      _sel = null;
+      _crop = const Rect.fromLTRB(0, 0, 1, 1);
       _busy = false;
     });
   }
@@ -161,7 +204,27 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
       ),
     );
     if (v == null || v.isEmpty) return;
-    setState(() => _items.add(_Item(v, _color, const Offset(0.5, 0.5), 0.07)));
+    setState(() {
+      final it = _Item(v, _color, const Offset(0.5, 0.5), 0.07);
+      _items.add(it);
+      _sel = it;
+    });
+  }
+
+  Future<void> _addTextEdit(_Item it) async {
+    final ctl = TextEditingController(text: it.text);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: HC.panel,
+        content: TextField(controller: ctl, autofocus: true, maxLines: 3, minLines: 1),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t(ctx, 'cancel'))),
+          TextButton(onPressed: () => Navigator.pop(ctx, ctl.text.trim()), child: Text(t(ctx, 'ok'))),
+        ],
+      ),
+    );
+    if (v != null && v.isNotEmpty) setState(() => it.text = v);
   }
 
   void _addEmoji() {
@@ -176,7 +239,11 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
               GestureDetector(
                 onTap: () {
                   Navigator.pop(ctx);
-                  setState(() => _items.add(_Item(e, Colors.white, const Offset(0.5, 0.5), 0.16)));
+                  setState(() {
+                    final it = _Item(e, Colors.white, const Offset(0.5, 0.5), 0.16)..bold = false;
+                    _items.add(it);
+                    _sel = it;
+                  });
                 },
                 child: Padding(padding: const EdgeInsets.all(6), child: Text(e, style: const TextStyle(fontSize: 32))),
               ),
@@ -267,22 +334,24 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
           child: FractionalTranslation(
             translation: const Offset(-0.5, -0.5),
             child: GestureDetector(
+              onTap: () => setState(() => _sel = it),
+              onDoubleTap: () => _addTextEdit(it),
+              onPanStart: (_) => setState(() => _sel = it),
               onPanUpdate: (d) => setState(() => it.pos = Offset(
                   (it.pos.dx + d.delta.dx / w).clamp(0.0, 1.0), (it.pos.dy + d.delta.dy / h).clamp(0.0, 1.0))),
-              onScaleUpdate: null,
-              onLongPress: () => setState(() => _items.remove(it)),
-              child: SizedBox(
-                width: w * 0.95,
-                child: Text(
-                  it.text,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: it.color,
-                    fontSize: it.size * w,
-                    fontWeight: FontWeight.w700,
-                    shadows: const [Shadow(color: Color(0x99000000), blurRadius: 6)],
-                  ),
+              onLongPress: () => setState(() {
+                _items.remove(it);
+                if (_sel == it) _sel = null;
+              }),
+              child: Container(
+                constraints: BoxConstraints(maxWidth: w * 0.95),
+                padding: it.bg ? EdgeInsets.all(it.size * w * 0.25) : EdgeInsets.zero,
+                decoration: BoxDecoration(
+                  color: it.bg ? const Color(0xB3000000) : null,
+                  borderRadius: BorderRadius.circular(it.size * w * 0.25),
+                  border: _sel == it ? Border.all(color: HC.cyan, width: 1.5) : null,
                 ),
+                child: Text(it.text, textAlign: TextAlign.center, style: _itemStyle(it, w)),
               ),
             ),
           ),
@@ -318,7 +387,10 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
               child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), children: [
                 for (final c in _palette)
                   GestureDetector(
-                    onTap: () => setState(() => _color = c),
+                    onTap: () => setState(() {
+                      _color = c;
+                      if (_sel != null) _sel!.color = c;
+                    }),
                     child: Container(
                       width: 30,
                       height: 30,
@@ -331,6 +403,46 @@ class _ImageEditorScreenState extends State<ImageEditorScreen> {
                     ),
                   ),
               ]),
+            ),
+          if (_mode == _Mode.text && _sel != null && _items.contains(_sel))
+            SizedBox(
+              height: 44,
+              child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), children: [
+                for (final e in _fonts.entries)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
+                    child: ChoiceChip(
+                      label: Text(e.key, style: TextStyle(fontFamily: e.value)),
+                      selected: _sel!.font == e.value,
+                      onSelected: (_) => setState(() => _sel!.font = e.value),
+                    ),
+                  ),
+                IconButton(
+                  icon: Icon(Icons.format_bold, color: _sel!.bold ? HC.cyan : Colors.white70),
+                  onPressed: () => setState(() => _sel!.bold = !_sel!.bold),
+                ),
+                IconButton(
+                  icon: Icon(Icons.format_color_fill, color: _sel!.bg ? HC.cyan : Colors.white70),
+                  onPressed: () => setState(() => _sel!.bg = !_sel!.bg),
+                ),
+              ]),
+            ),
+          if (_mode == _Mode.text && _sel != null && _items.contains(_sel))
+            Slider(
+              value: _sel!.size.clamp(0.03, 0.3),
+              min: 0.03,
+              max: 0.3,
+              activeColor: HC.cyan,
+              onChanged: (v) => setState(() => _sel!.size = v),
+            ),
+          if (_mode == _Mode.crop)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: TextButton.icon(
+                onPressed: _busy ? null : _rotate,
+                icon: const Icon(Icons.rotate_90_degrees_cw, color: Colors.white70),
+                label: Text(t(context, 'edRotate'), style: const TextStyle(color: Colors.white70)),
+              ),
             ),
           if (_mode == _Mode.draw)
             Slider(

@@ -1,6 +1,16 @@
 package com.texgen.tgshortcut;
 
+import android.app.DownloadManager;
 import android.content.Context;
+import android.media.MediaExtractor;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaMuxer;
+import android.net.Uri;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import java.nio.ByteBuffer;
+import android.media.MediaCodec;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -50,6 +60,42 @@ public class TgShortcutPlugin implements FlutterPlugin, MethodCallHandler {
             } catch (Throwable t) {
                 result.success(null);
             }
+            return;
+        }
+        if ("download".equals(call.method)) {
+            try {
+                String url = call.argument("url");
+                String name = call.argument("name");
+                DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
+                DownloadManager.Request rq = new DownloadManager.Request(Uri.parse(url));
+                rq.setTitle(name);
+                rq.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                rq.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "TextGen/" + name);
+                dm.enqueue(rq);
+                result.success(true);
+            } catch (Throwable t) {
+                result.success(false);
+            }
+            return;
+        }
+        if ("trimVideo".equals(call.method)) {
+            final String src = call.argument("src");
+            final String dst = call.argument("dst");
+            final long a = ((Number) call.argument("startMs")).longValue() * 1000L;
+            final long b = ((Number) call.argument("endMs")).longValue() * 1000L;
+            final Handler main = new Handler(Looper.getMainLooper());
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final boolean ok = trim(src, dst, a, b);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            result.success(ok);
+                        }
+                    });
+                }
+            }).start();
             return;
         }
         if ("bubbleShow".equals(call.method)) {
@@ -162,5 +208,59 @@ public class TgShortcutPlugin implements FlutterPlugin, MethodCallHandler {
     @Override
     public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
         channel.setMethodCallHandler(null);
+    }
+
+    /** Cuts a video without re-encoding (no quality loss; starts at the nearest earlier key frame). */
+    static boolean trim(String src, String dst, long startUs, long endUs) {
+        MediaExtractor ex = new MediaExtractor();
+        MediaMuxer mux = null;
+        try {
+            ex.setDataSource(src);
+            mux = new MediaMuxer(dst, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int n = ex.getTrackCount();
+            int[] map = new int[n];
+            int maxIn = 1 << 20;
+            for (int i = 0; i < n; i++) {
+                ex.selectTrack(i);
+                android.media.MediaFormat f = ex.getTrackFormat(i);
+                map[i] = mux.addTrack(f);
+                if (f.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    maxIn = Math.max(maxIn, f.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE));
+                }
+            }
+            try {
+                MediaMetadataRetriever r = new MediaMetadataRetriever();
+                r.setDataSource(src);
+                String rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+                if (rot != null) mux.setOrientationHint(Integer.parseInt(rot));
+                r.release();
+            } catch (Throwable ignored) { }
+            mux.start();
+            ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            ByteBuffer buf = ByteBuffer.allocate(maxIn);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long base = -1;
+            while (true) {
+                int size = ex.readSampleData(buf, 0);
+                if (size < 0) break;
+                long t = ex.getSampleTime();
+                if (t > endUs) break;
+                if (base < 0) base = t;
+                info.offset = 0;
+                info.size = size;
+                info.presentationTimeUs = Math.max(0, t - base);
+                info.flags = ex.getSampleFlags();
+                mux.writeSampleData(map[ex.getSampleTrackIndex()], buf, info);
+                ex.advance();
+            }
+            mux.stop();
+            mux.release();
+            ex.release();
+            return true;
+        } catch (Throwable t) {
+            try { if (mux != null) mux.release(); } catch (Throwable ignored) { }
+            try { ex.release(); } catch (Throwable ignored) { }
+            return false;
+        }
     }
 }
