@@ -59,6 +59,10 @@ jobs:
               sed -i "s|<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">|&\n    <uses-permission android:name=\"android.permission.$P\"/>|" "$MANIFEST"
             fi
           done
+          # incoming calls must open over the lock screen and wake the phone
+          if ! grep -q "showWhenLocked" "$MANIFEST"; then
+            sed -i 's|android:name="\.MainActivity"|android:name=".MainActivity" android:showWhenLocked="true" android:turnScreenOn="true"|' "$MANIFEST"
+          fi
           # fingerprint (local_auth) needs a FragmentActivity and an AppCompat theme
           MAIN=$(find android/app/src/main -name 'MainActivity.*' | head -1)
           if [ -n "$MAIN" ]; then
