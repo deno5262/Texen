@@ -89,7 +89,7 @@ class ChatListRepo {
     final convs = await _db.from('conversations').select().inFilter('id', ids);
     final mem = await _db
         .from('conversation_members')
-        .select('conversation_id, user_id, last_read_at, profiles(*)')
+        .select('conversation_id, user_id, last_read_at, public_read_at, profiles(*)')
         .inFilter('conversation_id', ids);
     final msgs = await _db
         .from('messages')
@@ -103,7 +103,7 @@ class ChatListRepo {
     for (final r in mem) {
       final cid = r['conversation_id'] as String;
       membersBy.putIfAbsent(cid, () => []).add(Map<String, dynamic>.from(r['profiles'] as Map));
-      if (r['user_id'] != me) otherRead[cid] = DateTime.parse(r['last_read_at'] as String);
+      if (r['user_id'] != me) otherRead[cid] = DateTime.parse((r['public_read_at'] ?? r['last_read_at']) as String);
     }
     final lastBy = <String, Map<String, dynamic>>{};
     final unreadBy = <String, int>{};

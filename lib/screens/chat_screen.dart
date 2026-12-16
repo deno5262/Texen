@@ -244,6 +244,7 @@ class _ChatScreenState extends State<ChatBody> {
   }
 
   Future<void> _init() async {
+    await _loadPrivacy(); // read-receipt switch must be known before the first mark-as-read
     await _loadMessages();
     try {
       final prof = await _db.from('profiles').select('show_typing_name').eq('id', _me).single();
@@ -396,10 +397,10 @@ class _ChatScreenState extends State<ChatBody> {
       }
       final r = await _db
           .from('conversation_members')
-          .select('user_id, last_read_at')
+          .select('user_id, last_read_at, public_read_at')
           .eq('conversation_id', _info.id)
           .neq('user_id', _me);
-      final reads = {for (final x in r) x['user_id'] as String: DateTime.parse(x['last_read_at'] as String).toLocal()};
+      final reads = {for (final x in r) x['user_id'] as String: DateTime.parse((x['public_read_at'] ?? x['last_read_at']) as String).toLocal()};
       if (reads.toString() != _reads.toString()) {
         _reads = reads;
         changed = true;
@@ -452,7 +453,7 @@ class _ChatScreenState extends State<ChatBody> {
     try {
       await _db
           .from('conversation_members')
-          .update({'last_read_at': now})
+          .update({'last_read_at': now, if (!_rrOff) 'public_read_at': now}) // with read receipts off, others never see "seen"
           .eq('conversation_id', _info.id)
           .eq('user_id', _me);
       if (!_info.isGroup && !_rrOff) {
@@ -1260,10 +1261,10 @@ class _ChatScreenState extends State<ChatBody> {
     try {
       final r = await _db
           .from('conversation_members')
-          .select('user_id, last_read_at')
+          .select('user_id, last_read_at, public_read_at')
           .eq('conversation_id', _info.id)
           .neq('user_id', _me);
-      _reads = {for (final x in r) x['user_id'] as String: DateTime.parse(x['last_read_at'] as String).toLocal()};
+      _reads = {for (final x in r) x['user_id'] as String: DateTime.parse((x['public_read_at'] ?? x['last_read_at']) as String).toLocal()};
     } catch (_) {}
     if (!_info.isGroup) {
       try {

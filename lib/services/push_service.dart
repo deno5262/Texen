@@ -397,9 +397,9 @@ class PushService {
     if (!_localOk) return;
     try {
       final launch = await _local.getNotificationAppLaunchDetails();
-      var id = launch?.notificationResponse?.payload;
-      if (id != null && id.startsWith('call|') && launch?.notificationResponse?.actionId == 'accept') id = '$id|accept';
-      if (launch?.didNotificationLaunchApp == true && id != null && id.isNotEmpty) {
+      final raw = launch?.notificationResponse?.payload;
+      if (launch?.didNotificationLaunchApp == true && raw != null && raw.isNotEmpty) {
+        final String id = (raw.startsWith('call|') && launch?.notificationResponse?.actionId == 'accept') ? '$raw|accept' : raw;
         Future.delayed(const Duration(milliseconds: 800), () => onOpen(id));
       }
     } catch (_) {}
