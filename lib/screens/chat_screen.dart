@@ -12,6 +12,8 @@ import 'package:image_picker/image_picker.dart';
 import 'image_editor_screen.dart';
 import 'attach_preview_screen.dart';
 import 'file_viewer_screen.dart';
+import 'gallery_picker_screen.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -831,7 +833,7 @@ class _ChatScreenState extends State<ChatBody> {
             childAspectRatio: 0.85,
             children: [
               item(Icons.photo_library_outlined, const Color(0xFF4DA3FF), t(ctx, 'attGallery'), () => _pickGallery()),
-              item(Icons.photo_camera_outlined, const Color(0xFFFF4D6D), t(ctx, 'attCamera'), () => _sendImage(camera: true)),
+              item(Icons.photo_camera_outlined, const Color(0xFFFF4D6D), t(ctx, 'attCamera'), _cameraMenu),
               item(Icons.description_outlined, const Color(0xFFA070FF), t(ctx, 'attDoc'), _docMenu),
               item(Icons.folder_outlined, const Color(0xFFFFB020), t(ctx, 'attFile'), () => _pickAndPreview(FileType.any)),
               item(Icons.headphones, const Color(0xFFFF7A00), t(ctx, 'attAudio'), () => _pickAndPreview(FileType.audio)),
@@ -843,21 +845,121 @@ class _ChatScreenState extends State<ChatBody> {
     );
   }
 
-  Future<void> _sendImage({bool camera = false}) async {
+  void _cameraMenu() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: HC.panel,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: Icon(Icons.photo_camera_outlined, color: HC.cyan),
+            title: Text(t(ctx, 'camPhoto')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendImage(camera: true);
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.videocam_outlined, color: HC.cyan),
+            title: Text(t(ctx, 'camVideo')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _recordVideo();
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _recordVideo() async {
     try {
-      // the original picture, not shrunk: the editor works on full quality
-      final x = await ImagePicker().pickImage(source: camera ? ImageSource.camera : ImageSource.gallery);
+      final x = await ImagePicker().pickVideo(source: ImageSource.camera);
       if (x == null) return;
-      final raw = await x.readAsBytes();
-      if (!mounted) return;
-      final edited = await Navigator.push<Uint8List>(context, MaterialPageRoute(builder: (_) => ImageEditorScreen(bytes: raw)));
-      if (edited == null) return;
-      final path = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}.jpg';
-      await Media.upload('chat-media', path, edited, 'image/jpeg');
-      await _insert({'kind': 'image', 'body': '📷 Photo', 'media_url': path});
+      await _previewAndSend(File(x.path), 'VID_${DateTime.now().millisecondsSinceEpoch}.mp4');
     } catch (_) {
       _snack('failed');
     }
+  }
+
+  Future<void> _sendImage({bool camera = false}) async {
+    try {
+      final x = await ImagePicker().pickImage(source: ImageSource.camera);
+      if (x == null) return;
+      await _editAndSendPhoto(await x.readAsBytes());
+    } catch (_) {
+      _snack('failed');
+    }
+  }
+
+  Future<void> _editAndSendPhoto(Uint8List raw) async {
+    if (!mounted) return;
+    final edited = await Navigator.push<Uint8List>(context, MaterialPageRoute(builder: (_) => ImageEditorScreen(bytes: raw)));
+    if (edited == null) return;
+    await _sendImageBytes(edited);
+  }
+
+  String _eta(Map<String, dynamic> m) {
+    final t0 = m['_t0'] as int?;
+    final p = (m['_progress'] as double?) ?? 0.0;
+    if (t0 == null || p < 0.03) return '';
+    final el = (DateTime.now().millisecondsSinceEpoch - t0) / 1000.0;
+    final left = (el * (1 - p) / p).ceil();
+    final txt = left >= 60 ? '${left ~/ 60}m ${left % 60}s' : '${left}s';
+    return ' · $txt ${t(context, 'upLeft')}';
+  }
+
+  /// Shows the photo in the chat at once with a progress ring, % and time left; swaps to the real message when done.
+  Future<void> _sendImageBytes(Uint8List bytes) async {
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final path = '${_info.id}/$stamp.jpg';
+    final tmpId = 'up_$stamp';
+    final cancel = UploadCancel();
+    if (mounted) {
+      setState(() => _messages.insert(0, {
+            'id': tmpId,
+            'conversation_id': _info.id,
+            'sender_id': _me,
+            'kind': 'image',
+            'body': '📷 Photo',
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+            '_pending': true,
+            '_uploading': true,
+            '_progress': 0.0,
+            '_cancel': cancel,
+            '_local': bytes,
+            '_t0': DateTime.now().millisecondsSinceEpoch,
+          }));
+    }
+    bool ok = false;
+    try {
+      final dir = await getTemporaryDirectory();
+      final f = File('${dir.path}/up_$stamp.jpg');
+      await f.writeAsBytes(bytes);
+      var last = 0.0;
+      ok = await Media.uploadFile('chat-media', path, f, 'image/jpeg', cancel: cancel, onProgress: (p) {
+        if (p - last < 0.01 && p < 1) return;
+        last = p;
+        final i = _messages.indexWhere((m) => m['id'] == tmpId);
+        if (i >= 0 && mounted) setState(() => _messages[i]['_progress'] = p);
+      });
+      try {
+        await f.delete();
+      } catch (_) {}
+    } catch (e) {
+      ok = false;
+      _snackRaw('${t(context, 'failed')} ($e)');
+    }
+    if (ok) {
+      if (_sentImgs.length > 30) _sentImgs.remove(_sentImgs.keys.first);
+      _sentImgs[path] = bytes; // shown straight from memory, no second download
+      await _insert({'kind': 'image', 'body': '📷 Photo', 'media_url': path});
+    }
+    if (mounted) setState(() => _messages.removeWhere((m) => m['id'] == tmpId));
+  }
+
+  void _snackRaw(String text) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   static const _mimes = {
@@ -870,24 +972,24 @@ class _ChatScreenState extends State<ChatBody> {
     'ppt': 'application/vnd.ms-powerpoint', 'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   };
 
+  Future<List<File>> _openGallery() async {
+    final r = await Navigator.push<List<File>>(context, MaterialPageRoute(builder: (_) => const GalleryPickerScreen()));
+    return r ?? <File>[];
+  }
+
+  bool _isVideoFile(String name) => const {'mp4', 'mkv', 'mov', '3gp', 'webm', 'm4v', 'avi'}.contains(fileExt(name));
+
   /// Gallery: photos AND videos, several at once. Photos open the editor, videos open the trim preview.
   Future<void> _pickGallery() async {
     try {
-      final list = await ImagePicker().pickMultipleMedia();
-      for (final x in list) {
+      final list = await _openGallery();
+      for (final f in list) {
         if (!mounted) return;
-        final ext = fileExt(x.name.isNotEmpty ? x.name : x.path);
-        final isVideo = const {'mp4', 'mkv', 'mov', '3gp', 'webm', 'm4v'}.contains(ext) || (x.mimeType ?? '').startsWith('video');
-        if (isVideo) {
-          await _previewAndSend(File(x.path), x.name.isNotEmpty ? x.name : 'video.mp4');
+        final name = f.path.split('/').last;
+        if (_isVideoFile(name)) {
+          await _previewAndSend(f, name);
         } else {
-          final raw = await x.readAsBytes();
-          if (!mounted) return;
-          final edited = await Navigator.push<Uint8List>(context, MaterialPageRoute(builder: (_) => ImageEditorScreen(bytes: raw)));
-          if (edited == null) continue;
-          final path = '${_info.id}/${DateTime.now().microsecondsSinceEpoch}.jpg';
-          await Media.upload('chat-media', path, edited, 'image/jpeg');
-          await _insert({'kind': 'image', 'body': '📷 Photo', 'media_url': path});
+          await _editAndSendPhoto(await f.readAsBytes());
         }
       }
     } catch (_) {
@@ -926,10 +1028,10 @@ class _ChatScreenState extends State<ChatBody> {
   /// Photos / videos untouched, sent as documents (several at once).
   Future<void> _pickOriginals() async {
     try {
-      final list = await ImagePicker().pickMultipleMedia();
-      for (final x in list) {
+      final list = await _openGallery();
+      for (final f in list) {
         if (!mounted) return;
-        await _previewAndSend(File(x.path), x.name.isNotEmpty ? x.name : x.path.split('/').last);
+        await _previewAndSend(f, f.path.split('/').last);
       }
     } catch (_) {
       _snack('failed');
@@ -991,6 +1093,7 @@ class _ChatScreenState extends State<ChatBody> {
             '_uploading': true,
             '_progress': 0.0,
             '_cancel': cancel,
+            '_t0': DateTime.now().millisecondsSinceEpoch,
           }));
     }
     bool ok = false;
@@ -1000,9 +1103,9 @@ class _ChatScreenState extends State<ChatBody> {
         final i = _messages.indexWhere((m) => m['id'] == tmpId);
         if (i >= 0 && mounted) setState(() => _messages[i]['_progress'] = p);
       });
-    } catch (_) {
+    } catch (e) {
       ok = false;
-      _snack('failed');
+      _snackRaw('${t(context, 'failed')}${e.toString().contains('413') ? ' — ${t(context, 'upTooBig')}' : ' ($e)'}');
     }
     if (mounted) setState(() => _messages.removeWhere((m) => m['id'] == tmpId));
     if (ok) {
@@ -1020,6 +1123,30 @@ class _ChatScreenState extends State<ChatBody> {
     final r = await Navigator.push<Map<String, dynamic>>(context, MaterialPageRoute(builder: (_) => const _PollCreateScreen()));
     if (r == null) return;
     await _insert({'kind': 'poll', 'body': '📊 ${r['q']}', 'poll': {'options': r['options']}});
+  }
+
+  Widget _localImage(Map<String, dynamic> m) {
+    final prog = (m['_progress'] as double?) ?? 0.0;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Stack(alignment: Alignment.center, children: [
+        Image.memory(m['_local'] as Uint8List, width: 220, fit: BoxFit.cover),
+        Positioned.fill(child: Container(color: Colors.black38)),
+        GestureDetector(
+          onTap: () => (m['_cancel'] as UploadCancel?)?.cancel(),
+          child: Stack(alignment: Alignment.center, children: [
+            SizedBox(width: 52, height: 52, child: CircularProgressIndicator(value: prog == 0 ? null : prog, strokeWidth: 3.5, color: Colors.white)),
+            const Icon(Icons.close, color: Colors.white),
+          ]),
+        ),
+        Positioned(
+          left: 8,
+          bottom: 6,
+          child: Text('${(prog * 100).round()}%${_eta(m)}',
+              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600, shadows: [Shadow(blurRadius: 4)])),
+        ),
+      ]),
+    );
   }
 
   Widget _fileTile(Map<String, dynamic> m, Color fg) {
@@ -1062,7 +1189,7 @@ class _ChatScreenState extends State<ChatBody> {
                 Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontWeight: FontWeight.w600)),
                 Text(
                     uploading
-                        ? '${(prog * 100).round()}% · ${fmtSize(m['file_size'] as int?)}'
+                        ? '${(prog * 100).round()}% · ${fmtSize(m['file_size'] as int?)}${_eta(m)}'
                         : '${fmtSize(m['file_size'] as int?)}  ·  ${t(context, 'attTapOpen')}',
                     style: TextStyle(color: fg.withOpacity(0.7), fontSize: 11)),
               ]),
@@ -2059,7 +2186,9 @@ class _ChatScreenState extends State<ChatBody> {
     if (deleted) {
       content = Text(t(context, 'removed'), style: TextStyle(color: HC.dim, fontStyle: FontStyle.italic));
     } else if (m['kind'] == 'image') {
-      content = preview ? Icon(Icons.image, color: HC.dim, size: 48) : _SignedImage(path: m['media_url'] as String);
+      content = preview
+          ? Icon(Icons.image, color: HC.dim, size: 48)
+          : (m['_local'] != null ? _localImage(m) : _SignedImage(path: m['media_url'] as String));
     } else if (m['kind'] == 'file') {
       content = _fileTile(m, fg);
     } else if (m['kind'] == 'poll') {
@@ -2423,6 +2552,9 @@ class _ChatScreenState extends State<ChatBody> {
   }
 }
 
+/// Photos I just sent stay in memory so they appear instantly (no second download).
+final Map<String, Uint8List> _sentImgs = {};
+
 class _SignedImage extends StatefulWidget {
   final String path;
   const _SignedImage({required this.path});
@@ -2435,6 +2567,19 @@ class _SignedImageState extends State<_SignedImage> {
 
   @override
   Widget build(BuildContext context) {
+    final mem = _sentImgs[widget.path];
+    if (mem != null) {
+      return GestureDetector(
+        onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (_) => Scaffold(
+                    backgroundColor: Colors.black,
+                    appBar: AppBar(backgroundColor: Colors.black),
+                    body: Center(child: InteractiveViewer(child: Image.memory(mem)))))),
+        child: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(mem, width: 220, fit: BoxFit.cover)),
+      );
+    }
     return FutureBuilder<String>(
       future: _url,
       builder: (context, snap) {
