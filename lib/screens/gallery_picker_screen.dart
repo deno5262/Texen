@@ -72,7 +72,8 @@ class _GalleryPickerScreenState extends State<GalleryPickerScreen> {
       _page = 0;
       _more = true;
     });
-    final paths = await PhotoManager.getAssetPathList(onlyAll: true, type: _type);
+    final fog = FilterOptionGroup()..addOrderOption(OrderOption(type: OrderOptionType.createDate, asc: false));
+    final paths = await PhotoManager.getAssetPathList(onlyAll: true, type: _type, filterOption: fog);
     _path = paths.isEmpty ? null : paths.first;
     await _loadMore();
     if (mounted) setState(() => _loading = false);
@@ -85,7 +86,12 @@ class _GalleryPickerScreenState extends State<GalleryPickerScreen> {
       final list = await _path!.getAssetListPaged(page: _page, size: 120);
       _page++;
       if (list.length < 120) _more = false;
-      if (mounted) setState(() => _assets.addAll(list));
+      if (mounted) {
+        setState(() {
+          _assets.addAll(list);
+          _assets.sort((a, b) => b.createDateTime.compareTo(a.createDateTime)); // newest first
+        });
+      }
     } catch (_) {
       _more = false;
     }

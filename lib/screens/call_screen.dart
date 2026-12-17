@@ -4,6 +4,7 @@ import 'package:audioplayers/audioplayers.dart';
 import '../services/ringtone_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -84,7 +85,7 @@ class _CallScreenState extends State<CallScreen> {
         await _prepareMedia();
         await _sendInvite();
       } catch (e) {
-        _finish(t(context, 'callFailed'), signal: false);
+        _finish('${t(context, 'callFailed')}: $e', signal: false);
       }
     }
     if (!widget.isCaller && widget.autoAccept) {
@@ -117,6 +118,9 @@ class _CallScreenState extends State<CallScreen> {
         .onBroadcast(event: 'offer', callback: (p) => _onOffer(Map<String, dynamic>.from(p)))
         .onBroadcast(event: 'answer', callback: (p) => _onAnswer(Map<String, dynamic>.from(p)))
         .onBroadcast(event: 'ice', callback: (p) => _onIce(Map<String, dynamic>.from(p)))
+        .onBroadcast(event: 'busy', callback: (p) {
+          if (p['from'] != _me && widget.isCaller) _onBusy((p['mins'] as num?)?.toInt() ?? 0);
+        })
         .onBroadcast(event: 'end', callback: (p) {
           if (p['from'] != _me) _finish(t(context, 'callEnded'), signal: false);
         })
@@ -158,10 +162,6 @@ class _CallScreenState extends State<CallScreen> {
 
   // ---------------- media + peer connection ----------------
   Future<void> _prepareMedia() async {
-    final rec = AudioRecorder();
-    final ok = await rec.hasPermission();
-    await rec.dispose();
-    if (!ok) throw 'mic';
     _local = await navigator.mediaDevices.getUserMedia({
       'audio': true,
       'video': widget.video ? {'facingMode': 'user'} : false,
@@ -204,7 +204,7 @@ class _CallScreenState extends State<CallScreen> {
     _pc!.onConnectionState = (s) {
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) _onConnected();
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        _finish(t(context, 'callFailed'), signal: true);
+        _finish('${t(context, 'callFailed')} ($_dbg)', signal: true);
       }
     };
     await Helper.setSpeakerphoneOn(_speaker);
@@ -219,8 +219,8 @@ class _CallScreenState extends State<CallScreen> {
       final offer = await _pc!.createOffer({});
       await _pc!.setLocalDescription(offer);
       _send('offer', {'sdp': offer.sdp, 'type': offer.type});
-    } catch (_) {
-      _finish(t(context, 'callFailed'), signal: true);
+    } catch (e) {
+      _finish('${t(context, 'callFailed')}: $e', signal: true);
     }
   }
 
@@ -305,8 +305,8 @@ class _CallScreenState extends State<CallScreen> {
       final ans = await _pc!.createAnswer({});
       await _pc!.setLocalDescription(ans);
       _send('answer', {'sdp': ans.sdp, 'type': ans.type});
-    } catch (_) {
-      _finish(t(context, 'callFailed'), signal: true);
+    } catch (e) {
+      _finish('${t(context, 'callFailed')}: $e', signal: true);
     }
   }
 
@@ -368,8 +368,8 @@ class _CallScreenState extends State<CallScreen> {
       // wait a moment for the room subscription, then tell the caller we are in
       await Future.delayed(const Duration(milliseconds: 600));
       _send('accepted', {});
-    } catch (_) {
-      _finish(t(context, 'callFailed'), signal: true);
+    } catch (e) {
+      _finish('${t(context, 'callFailed')}: $e', signal: true);
     }
   }
 
@@ -377,6 +377,91 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _cancelPush() async {
     try {
       await _db.functions.invoke('send-call', body: {'to': widget.peerId, 'call_id': widget.callId, 'cancel': true});
+    } catch (_) {}
+  }
+
+  // ---------------- "I am busy" ----------------
+  void _busyMenu() {
+    final ctl = TextEditingController();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: HC.panel,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(t(ctx, 'busyTitle'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(t(ctx, 'busySub'), style: TextStyle(color: HC.dim, fontSize: 12)),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final m in const [0, 5, 10, 15, 30, 60])
+              ActionChip(
+                label: Text(m == 0 ? t(ctx, 'busyNowBtn') : '$m ${t(ctx, 'busyMin')}'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _sendBusy(m);
+                },
+              ),
+          ]),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: ctl,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(hintText: t(ctx, 'busyCustom'), filled: true, fillColor: HC.panel2, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none)),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: HC.cyan, foregroundColor: HC.onCyan),
+              onPressed: () {
+                final m = int.tryParse(ctl.text.trim());
+                if (m == null || m <= 0 || m > 1440) return;
+                Navigator.pop(ctx);
+                _sendBusy(m);
+              },
+              child: Text(t(ctx, 'send')),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _sendBusy(int mins) async {
+    if (_ending) return;
+    _send('busy', {'mins': mins});
+    final bn = langNotifier.value == 'bn';
+    final body = bn
+        ? (mins > 0 ? '📵 আমি এখন ব্যস্ত, প্রায় $mins মিনিট পরে কল করুন' : '📵 আমি এখন ব্যস্ত')
+        : (mins > 0 ? "📵 I'm busy right now, please call again in about $mins min" : "📵 I'm busy right now");
+    try {
+      var conv = widget.convId ?? '';
+      if (conv.isEmpty) conv = await _db.rpc('get_or_create_dm', params: {'other': widget.peerId}) as String;
+      await _db.from('messages').insert({'conversation_id': conv, 'sender_id': _me, 'kind': 'text', 'body': body});
+    } catch (_) {}
+    await Future.delayed(const Duration(milliseconds: 500));
+    _finish(t(context, 'callEnded'), signal: false);
+  }
+
+  Future<void> _onBusy(int mins) async {
+    if (_ending) return;
+    final bn = langNotifier.value == 'bn';
+    final shown = mins > 0 ? t(context, 'busyIn').replaceAll('%m', '$mins') : t(context, 'busyNowMsg');
+    final en = mins > 0 ? 'He is busy right now. Please call again in about $mins minutes.' : 'He is busy right now. Please try again later.';
+    _finish(shown, signal: false);
+    try {
+      final tts = FlutterTts();
+      var lang = bn ? 'bn-BD' : 'en-US';
+      var say = shown;
+      if (bn && await tts.isLanguageAvailable(lang) != true) {
+        lang = 'en-US';
+        say = en;
+      }
+      await tts.setLanguage(lang);
+      await tts.speak(say);
     } catch (_) {}
   }
 
@@ -601,6 +686,11 @@ class _CallScreenState extends State<CallScreen> {
                           _round(Icons.call_end, _decline, bg: const Color(0xFFE53935), size: 70),
                           const SizedBox(height: 6),
                           Text(t(context, 'decline'), style: TextStyle(color: HC.dim)),
+                        ]),
+                        Column(mainAxisSize: MainAxisSize.min, children: [
+                          _round(Icons.schedule_send, _busyMenu, bg: const Color(0xFFEF8F00), size: 70),
+                          const SizedBox(height: 6),
+                          Text(t(context, 'busyBtn'), style: TextStyle(color: HC.dim)),
                         ]),
                         Column(mainAxisSize: MainAxisSize.min, children: [
                           _round(widget.video ? Icons.videocam : Icons.call, _accept, bg: const Color(0xFF2E7D32), size: 70),

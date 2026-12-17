@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'templates_screen.dart';
 import 'sound_screens.dart';
+import 'call_setup_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../l10n.dart';
@@ -183,6 +184,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: Text(_bubbleErr!, style: TextStyle(color: HC.dim, fontSize: 11)),
                 ),
               Divider(color: HC.border),
+              ListTile(
+                leading: Icon(Icons.phone_in_talk_outlined, color: HC.cyan),
+                title: Text(t(context, 'csTitle')),
+                subtitle: Text(t(context, 'csDesc'), style: TextStyle(color: HC.dim)),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CallSetupScreen())),
+              ),
               ListTile(
                 leading: Icon(Icons.music_note_outlined, color: HC.cyan),
                 title: Text(t(context, 'notifSound')),
